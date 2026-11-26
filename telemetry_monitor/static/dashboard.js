@@ -1,0 +1,507 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const chart = new TelemetryChart($("chart"), $("point-tooltip"));
+let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
+const tabButtons = new Map(), workspaces = new Map(), hiddenChannels = new Map();
+const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
+const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
+const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
+const SLIDER_MAX = 1000;
+const MIN_SPAN = 1, MAX_SPAN = 300;
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+let state = null, runId = null, samples = [], live = true, viewEnd = 0, zoomSpan = null;
+let pendingDraw = false, busy = false, playbackPage = null, playbackTimer = null, playbackRequest = null;
+const yViews = new Map();
+let pointer = null, drag = null;
+
+function say(text, error = false) {
+  $("notice").textContent = text;
+  $("notice").classList.toggle("error", error);
+}
+
+async function request(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(typeof payload.detail === "string" ? payload.detail : `请求失败 (${response.status})`);
+  }
+  return response.json();
+}
+
+async function refreshFiles() {
+  const sensor = selected;
+  const result = await request(devicePath("/api/recordings", sensor));
+  if (sensor !== selected) return;
+  $("files").replaceChildren(...(result.files.length ? result.files : [null]).map((name) => {
+    const li = document.createElement("li");
+    if (name) {
+      const a = document.createElement("a");
+      a.href = `/api/recordings/${encodeURIComponent(name)}`;
+      a.textContent = name;
+      a.download = name;
+      li.append(a);
+    } else li.textContent = "暂无已完成的录制";
+    return li;
+  }));
+}
+
+function devicePath(path, sensor = selected) {
+  return `${path}${path.includes("?") ? "&" : "?"}sensor=${encodeURIComponent(sensor)}`;
+}
+
+function configVisibility() {
+  const mode = $("auto").value, rule = state?.device.faults[$("kind").value];
+  $("interval-row").hidden = $("interval").disabled = mode !== "interval";
+  $("gap-row").hidden = $("gap").disabled = mode !== "max_gap";
+  $("duration-row").hidden = $("duration").disabled = !rule?.duration;
+  $("amplitude-row").hidden = $("amplitude").disabled = rule?.strength == null;
+  $("battery-settings").hidden = selected !== "battery";
+  for (const key of batteryKeys) $(key).disabled = $("battery-settings").hidden;
+}
+
+function options(select, entries) {
+  select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
+}
+
+function channelLabel(device, key) {
+  if (key === "attitude") return "姿态四元数";
+  return device?.groups.flatMap((group) => group.channels).find((c) => c.id === key)?.label ?? key;
+}
+
+function setFaultFields() {
+  const device = state.device, rule = device.faults[$("kind").value];
+  const previous = $("axis").value;
+  options($("axis"), rule.targets.map((key) => [key, channelLabel(device, key)]));
+  if (rule.targets.includes(previous)) $("axis").value = previous;
+  if (rule.strength != null) {
+    $("amplitude").value = rule.strength;
+    $("amplitude").max = rule.maximum;
+    $("amplitude-label").textContent = `幅值（${rule.unit}）`;
+  }
+  configVisibility();
+}
+
+function configurePlots(device) {
+  const container = $("plots");
+  resizeObserver.disconnect();
+  container.classList.toggle("stacked", device.groups.length > 1);
+  container.classList.toggle("wide-grid", device.groups.length > 2);
+  for (const panel of Array.from(container.children).slice(1)) panel.remove();
+  plots = [chart];
+  for (let i = 1; i < device.groups.length; i++) {
+    const panel = container.firstElementChild.cloneNode(true);
+    const canvas = panel.querySelector("canvas"), tooltip = panel.querySelector(".point-tooltip");
+    canvas.removeAttribute("id"); tooltip.removeAttribute("id"); tooltip.hidden = true;
+    container.append(panel);
+    const extra = new TelemetryChart(canvas, tooltip);
+    bindChart(extra);
+    plots.push(extra);
+  }
+  const legend = $("legend");
+  legend.replaceChildren();
+  plots.forEach((plot, i) => {
+    const group = device.groups[i], title = plot.canvas.closest(".plot-stage").querySelector(".group-label");
+    title.textContent = group.label;
+    title.hidden = plots.length < 2;
+    plot.canvas.setAttribute("aria-label", `${group.label}的遥测曲线与异常区间`);
+    resizeObserver.observe(plot.canvas);
+    for (const [j, channel] of group.channels.entries()) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "legend-channel";
+      item.textContent = channel.label;
+      item.style.color = plot.seriesColor(channel.id, j);
+      const hidden = hiddenChannels.get(selected) ?? new Set();
+      hiddenChannels.set(selected, hidden);
+      const sync = () => {
+        const visible = !hidden.has(channel.id);
+        item.setAttribute("aria-pressed", String(visible));
+        item.title = visible ? `隐藏${channel.label}` : `显示${channel.label}`;
+      };
+      item.onclick = () => {
+        if (hidden.has(channel.id)) hidden.delete(channel.id);
+        else hidden.add(channel.id);
+        pointer = null;
+        sync(); scheduleDraw();
+      };
+      sync();
+      legend.append(item);
+    }
+  });
+  const warning = document.createElement("span");
+  warning.className = "fault"; warning.textContent = "异常通道"; legend.append(warning);
+  $("plot-title").textContent = device.title;
+}
+
+function controls() {
+  const status = state?.status;
+  const running = status === "running", paused = status === "paused";
+  $("start").disabled = busy || !state;
+  $("pause").disabled = busy || !(running || paused);
+  $("pause").textContent = paused ? "继续" : "暂停";
+  $("stop").disabled = busy || !(running || paused);
+  $("trigger").disabled = busy || !running;
+  $("record").disabled = busy || state?.settings.record_mode !== "selective" || !(running || (paused && state.recording));
+  $("record").textContent = state?.recording ? "结束录制" : "开始录制";
+  $("record-status").textContent = state?.recording ? `正在录制：${state.recording}` :
+    ({full: "全程模式：随新运行开始，停止后可下载。", selective: "选择性模式：点击开始 / 结束录制。"}[state?.settings.record_mode] ?? "未录制");
+  for (const [name, tab] of tabButtons) {
+    if (busy && name !== selected) tab.setAttribute("aria-disabled", "true");
+    else tab.removeAttribute("aria-disabled");
+  }
+}
+
+function updateTab(name, next) {
+  const badge = tabButtons.get(name)?.querySelector("small");
+  if (!badge) return;
+  badge.dataset.status = next.status;
+  badge.textContent = next.recording ? "录制中" : statusText[next.status];
+}
+
+function setState(next, requestFiles = false) {
+  if (next.sensor !== selected) return;
+  updateTab(selected, next);
+  const first = !state;
+  const deviceChanged = first || state.sensor !== next.sensor;
+  const changedRun = next.run_id !== runId;
+  const refresh = requestFiles || first || next.recording !== state.recording || next.status !== state.status;
+  if (changedRun) {
+    runId = next.run_id;
+    samples = []; live = true; viewEnd = 0; zoomSpan = null; playbackPage = null;
+    yViews.clear(); pointer = null; finishDrag();
+    clearTimeout(playbackTimer);
+    playbackTimer = null;
+    playbackRequest?.abort();
+    playbackRequest = null;
+    $("last-fault").textContent = "指令作用于下一条尚未推送的样本。";
+  }
+  state = next;
+  if (first) {
+    const s = next.settings;
+    $("rate").value = s.sample_rate_hz; $("window").value = s.window_s;
+    $("auto").value = s.auto_mode; $("interval").value = s.interval_s;
+    $("gap").value = s.max_gap_s; $("mode").value = s.record_mode;
+    for (const key of batteryKeys) $(key).value = s[key];
+    const saved = workspaces.get(selected);
+    if (saved?.runId === runId) {
+      for (const [id, value] of Object.entries(saved.inputs)) $(id).value = value;
+      ({live, viewEnd, zoomSpan} = saved);
+    }
+    configVisibility();
+  }
+  if (deviceChanged) {
+    configurePlots(next.device);
+    options($("kind"), Object.entries(next.device.faults).map(([key, rule]) => [key, rule.label]));
+    setFaultFields();
+    const saved = workspaces.get(selected);
+    if (saved?.runId === runId) {
+      for (const [i, bounds] of saved.yBounds.entries()) if (bounds && plots[i]) yViews.set(plots[i], bounds);
+    }
+  }
+  controls();
+  if (next.error) say(next.error, true);
+  if (refresh) refreshFiles().catch((e) => say(e.message, true));
+  scheduleDraw();
+}
+
+function append(sample) {
+  if (sample.run_id !== runId || sample.seq <= (samples.at(-1)?.seq ?? -1)) return;
+  samples.push(sample);
+  if (samples[0].t_s < sample.t_s - (state?.history_s ?? 300)) {
+    const oldest = sample.t_s - (state?.history_s ?? 300);
+    samples.splice(0, lowerBound(oldest - 1e-8));
+  }
+  scheduleDraw();
+}
+
+function lowerBound(time, rows = samples) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].t_s < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function viewport() {
+  const newest = samples.at(-1)?.t_s ?? 0;
+  const span = zoomSpan ?? clamp($("window").valueAsNumber || state?.settings.window_s || 60, MIN_SPAN, MAX_SPAN);
+  const earliestEnd = Math.min(span, newest);
+  const right = live ? newest : clamp(viewEnd, 0, newest);
+  return {left: right - span, right, span, newest, earliestEnd};
+}
+
+function needsPlayback(left, right) {
+  if (!runId || !samples.length || Math.max(0, left) >= samples[0].t_s - 1e-8) return false;
+  // Only the portion earlier than the SSE buffer must come from disk.
+  return !playbackPage || playbackPage.start > Math.max(0, left) + 1e-8 ||
+    playbackPage.end < Math.min(right, samples[0].t_s) - 1e-8;
+}
+
+function loadPlayback() {
+  if (playbackTimer !== null || playbackRequest) return;
+  playbackTimer = setTimeout(async () => {
+    playbackTimer = null;
+    const {left, right, newest, span} = viewport();
+    if (!needsPlayback(left, right)) return;
+    const padding = clamp(span / 3, 2, 30);
+    const start = Math.max(0, left - padding);
+    const end = Math.min(newest, right + padding);
+    const requestRun = runId, controller = new AbortController();
+    playbackRequest = controller;
+    let loaded = false;
+    try {
+      const params = new URLSearchParams({run_id: requestRun, start_s: start, end_s: end});
+      const response = await fetch(devicePath(`/api/history?${params}`), {signal: controller.signal});
+      if (!response.ok) throw new Error(`历史数据加载失败 (${response.status})`);
+      const page = await response.json();
+      if (page.run_id === runId) {
+        playbackPage = {start, end, rows: page.samples};
+        loaded = true;
+      }
+    } catch (e) {
+      if (e.name !== "AbortError" && requestRun === runId) say(e.message, true);
+    } finally {
+      if (playbackRequest === controller) playbackRequest = null;
+      if (loaded) scheduleDraw();
+    }
+  }, 60);
+}
+
+function scheduleDraw() {
+  if (pendingDraw) return;
+  pendingDraw = true;
+  requestAnimationFrame(() => { pendingDraw = false; draw(); });
+}
+
+function draw() {
+  const latest = samples.at(-1);
+  const {left, right, newest, earliestEnd, span} = viewport();
+  const slider = $("history");
+  slider.disabled = newest - earliestEnd < 0.001;
+  slider.value = live || slider.disabled ? SLIDER_MAX : clamp(SLIDER_MAX * (right - earliestEnd) / (newest - earliestEnd), 0, SLIDER_MAX);
+  slider.style.setProperty("--progress", `${slider.valueAsNumber / 10}%`);
+  slider.setAttribute("aria-valuetext", live ? "实时" : `回看到 ${right.toFixed(1)} 秒`);
+  const device = state?.device;
+  $("plot-meta").textContent = `${statusText[state?.status] ?? "等待连接"} · ${device?.label ?? "遥测"} · ${state?.settings.sample_rate_hz ?? 10} Hz`;
+  $("view-mode").textContent = live ? "实时跟随" : "自由视图";
+  $("view-mode").classList.toggle("following", live);
+  $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${left.toFixed(1)} – ${right.toFixed(1)} s · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
+  const hits = latest?.detected_axes ?? [];
+  $("detector").textContent = latest ? `示例检测器（最新帧）：${hits.length ? hits.map((key) => channelLabel(device, key)).join("、") + " 异常" : "无异常"}` : "示例检测器：等待数据";
+  $("detector").classList.toggle("hit", hits.length > 0);
+  const ctx = latest?.context;
+  const contextText = ctx?.measurement_status ? ({valid: "姿态有效", blinded: "正常遮盲 · 读数缺测", dropout: "异常掉帧 · 读数缺测"}[ctx.measurement_status]) :
+    ctx && "eclipse" in ctx ? `${ctx.eclipse ? "地影" : "日照"}` + ("model_time_s" in ctx ? ` · 电池模型时间 ${ctx.model_time_s.toFixed(1)} s · ${state.settings.battery_speed}×` : "") :
+      ctx?.maneuver ? "正常机动" : "";
+  $("device-status").hidden = !contextText;
+  $("device-status").textContent = contextText;
+  const loading = needsPlayback(left, right);
+  if (loading) loadPlayback();
+  const dt = 1 / (state?.settings.sample_rate_hz ?? 10);
+  const visible = (rows) => rows.slice(lowerBound(left - dt - 1e-8, rows), lowerBound(right + dt + 1e-8, rows));
+  const points = [...visible(playbackPage?.rows ?? []).filter((s) => s.seq < (samples[0]?.seq ?? Infinity)), ...visible(samples)];
+  if (!device) return;
+  const kinds = Object.fromEntries(Object.entries(device.faults).map(([key, rule]) => [key, rule.label]));
+  plots.forEach((plot, i) => {
+    const group = device.groups[i];
+    const axes = group.channels.map((c) => c.id).filter((key) => !hiddenChannels.get(selected)?.has(key));
+    const metadata = Object.fromEntries(group.channels.map((c, index) => [c.id, {...c, index}]));
+    const message = !axes.length ? "曲线已隐藏，点击图例恢复" : latest ?
+      (loading && !points.length ? "正在读取历史数据…" : "") : "点击「开始新运行」";
+    plot.draw({left, right, points, axes, metadata, message, unit: group.channels[0].unit, samplePeriod: dt,
+      bounds: yViews.get(plot) ?? TelemetryChart.bounds(points, axes, left, right)});
+    if (!drag && pointer?.plot === plot) plot.hover(pointer, kinds);
+  });
+}
+
+async function act(operation) {
+  if (busy) return;
+  busy = true; controls(); say("");
+  try { await operation(); } catch (e) { say(e.message, true); }
+  finally { busy = false; controls(); }
+}
+
+$("settings").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(async () => setState(await request(devicePath("/api/run"), {...state.settings,
+    sensor: selected,
+    sample_rate_hz: $("rate").valueAsNumber, window_s: $("window").valueAsNumber,
+    auto_mode: $("auto").value, interval_s: $("interval").valueAsNumber || state.settings.interval_s,
+    max_gap_s: $("gap").valueAsNumber || state.settings.max_gap_s, record_mode: $("mode").value,
+    ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? state.settings[key] : $(key).valueAsNumber])),
+  })));
+});
+$("pause").onclick = () => act(async () => setState(await request(devicePath(`/api/run/${state.status === "paused" ? "resume" : "pause"}`), {})));
+$("stop").onclick = () => act(async () => setState(await request(devicePath("/api/run/stop"), {})));
+$("record").onclick = () => act(async () => setState(await request(devicePath("/api/recording"), {enabled: !state.recording})));
+$("refresh").onclick = () => act(refreshFiles);
+$("inject").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(async () => {
+    const f = await request(devicePath("/api/faults"), {kind: $("kind").value, axis: $("axis").value,
+      duration_s: $("duration").valueAsNumber || 2, amplitude: $("amplitude").disabled ? null : $("amplitude").valueAsNumber});
+    $("last-fault").textContent = `已触发 ${channelLabel(state.device, f.axis)} · ${state.device.faults[f.kind].label} · ${f.start_s.toFixed(2)} – ${f.end_s.toFixed(2)} s`;
+  });
+});
+$("auto").onchange = configVisibility;
+$("kind").onchange = setFaultFields;
+$("window").oninput = () => { zoomSpan = null; yViews.clear(); scheduleDraw(); };
+$("history").oninput = () => {
+  const {earliestEnd, newest} = viewport();
+  const progress = $("history").valueAsNumber / SLIDER_MAX;
+  live = progress === 1;
+  viewEnd = earliestEnd + progress * (newest - earliestEnd);
+  scheduleDraw();
+};
+$("live").onclick = () => { live = true; yViews.clear(); scheduleDraw(); };
+$("reset-view").onclick = () => { zoomSpan = null; yViews.clear(); scheduleDraw(); };
+
+function finishDrag() {
+  if (!drag) return;
+  const {id, plot} = drag;
+  drag = null;
+  plot.canvas.classList.remove("dragging");
+  if (plot.canvas.hasPointerCapture(id)) plot.canvas.releasePointerCapture(id);
+  scheduleDraw();
+}
+
+function bindChart(plot) {
+plot.canvas.addEventListener("pointerdown", (e) => {
+  const p = plot.location(e);
+  if (e.button !== 0 || drag || !samples.length || !plot.contains(p)) return;
+  e.preventDefault();
+  drag = {...p, id: e.pointerId, plot};
+  plot.canvas.classList.add("dragging");
+  plot.canvas.setPointerCapture(e.pointerId);
+  plot.hideTooltip();
+  scheduleDraw();
+});
+plot.canvas.addEventListener("pointermove", (e) => {
+  const p = plot.location(e);
+  pointer = {...p, plot};
+  if (drag?.id === e.pointerId && drag.plot === plot) {
+    const f = plot.frame;
+    const {right, span, newest} = viewport();
+    const dx = p.x - drag.x, dy = p.y - drag.y;
+    if (f && (dx || dy)) {
+      live = false;
+      viewEnd = clamp(right - dx * span / (f.x1 - f.x0), 0, newest);
+      const {lo, hi} = yViews.get(plot) ?? f;
+      const shift = dy * (hi - lo) / (f.y1 - f.y0);
+      yViews.set(plot, {lo: lo + shift, hi: hi + shift});
+    }
+    Object.assign(drag, p);
+  }
+  scheduleDraw();
+});
+plot.canvas.addEventListener("pointerleave", () => { pointer = null; plot.hideTooltip(); scheduleDraw(); });
+for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) plot.canvas.addEventListener(name, (e) => {
+  if (drag?.id !== e.pointerId || drag.plot !== plot) return;
+  pointer = name === "pointerup" ? {...plot.location(e), plot} : null;
+  finishDrag();
+});
+
+plot.canvas.addEventListener("wheel", (e) => {
+  const p = plot.location(e), f = plot.frame;
+  if (!samples.length || !e.deltaY || !plot.contains(p)) return;
+  e.preventDefault();
+  const {left, span} = viewport();
+  const xFraction = (p.x - f.x0) / (f.x1 - f.x0);
+  const yFraction = (f.y1 - p.y) / (f.y1 - f.y0);
+  const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1);
+  const nextSpan = clamp(span * Math.exp(clamp(delta, -300, 300) * 0.003), MIN_SPAN, MAX_SPAN);
+  if (!live) viewEnd = left + xFraction * span + (1 - xFraction) * nextSpan;
+  const {lo, hi} = yViews.get(plot) ?? f;
+  const ySpan = clamp((hi - lo) * nextSpan / span, 0.000000001, 1e9);
+  const yAnchor = lo + yFraction * (hi - lo);
+  yViews.set(plot, {lo: yAnchor - yFraction * ySpan, hi: yAnchor + (1 - yFraction) * ySpan});
+  zoomSpan = nextSpan;
+  pointer = {...p, plot};
+  scheduleDraw();
+}, {passive: false});
+}
+
+const resizeObserver = new ResizeObserver(scheduleDraw);
+resizeObserver.observe(chart.canvas);
+bindChart(chart);
+configVisibility(); controls();
+
+function connect() {
+  stream?.close();
+  const connection = new EventSource(devicePath("/api/stream?history=true"));
+  stream = connection;
+  const current = (fn) => (event) => { if (stream === connection) fn(event); };
+  connection.onopen = current(() => { $("connection").textContent = "已连接"; $("connection").classList.add("online"); });
+  connection.onerror = current(() => { $("connection").textContent = "正在重连"; $("connection").classList.remove("online"); });
+  const snapshot = current((e) => {
+    const data = JSON.parse(e.data);
+    setState(data.state);
+    for (const sample of data.samples) append(sample);
+  });
+  connection.addEventListener("snapshot", snapshot);
+  connection.addEventListener("reset", snapshot);
+  connection.addEventListener("state", current((e) => setState(JSON.parse(e.data))));
+  connection.addEventListener("sample", current((e) => append(JSON.parse(e.data))));
+  connection.addEventListener("gap", current(() => {
+    samples = []; say("连接中断超过缓存时长，已从仍保留的样本继续。", true); scheduleDraw();
+  }));
+}
+
+function selectTab(sensor) {
+  if (busy || (stream && sensor === selected)) return;
+  if (state) workspaces.set(selected, {runId, live, viewEnd, zoomSpan,
+    inputs: Object.fromEntries([...settingIds, ...batteryKeys].map((id) => [id, $(id).value])),
+    yBounds: plots.map((plot) => yViews.get(plot)),
+  });
+  selected = sensor;
+  state = null; runId = null; samples = []; live = true; viewEnd = 0; zoomSpan = null;
+  pointer = null; finishDrag(); yViews.clear(); playbackPage = null;
+  clearTimeout(playbackTimer); playbackTimer = null;
+  playbackRequest?.abort(); playbackRequest = null;
+  for (const [name, tab] of tabButtons) {
+    tab.setAttribute("aria-selected", String(name === selected));
+    tab.tabIndex = name === selected ? 0 : -1;
+  }
+  $("device-panel").setAttribute("aria-labelledby", tabButtons.get(sensor).id);
+  $("connection").textContent = "连接中";
+  $("connection").classList.remove("online");
+  $("files").textContent = "正在读取录制…";
+  $("last-fault").textContent = "指令作用于下一条尚未推送的样本。";
+  say("");
+  configurePlots(devices[sensor]);
+  configVisibility(); controls(); scheduleDraw(); connect();
+}
+
+async function refreshTabs() {
+  const states = await request("/api/sessions");
+  for (const [name, next] of Object.entries(states)) if (name !== selected || !state) updateTab(name, next);
+}
+
+Promise.all([request("/api/devices"), request("/api/state")]).then(([catalogue, initial]) => {
+  devices = catalogue;
+  const names = Object.keys(devices);
+  for (const [i, name] of names.entries()) {
+    const tab = document.createElement("button"), badge = document.createElement("small");
+    tab.type = "button"; tab.id = `tab-${name}`;
+    tab.setAttribute("role", "tab"); tab.setAttribute("aria-controls", "device-panel");
+    badge.textContent = "等待启动";
+    tab.append(devices[name].label, badge);
+    tab.onclick = () => selectTab(name);
+    tab.onkeydown = (event) => {
+      const target = {ArrowLeft: (i + names.length - 1) % names.length, ArrowRight: (i + 1) % names.length,
+        Home: 0, End: names.length - 1}[event.key];
+      if (target == null || busy) return;
+      event.preventDefault(); selectTab(names[target]); tabButtons.get(names[target]).focus();
+    };
+    tabButtons.set(name, tab);
+    $("device-tabs").append(tab);
+  }
+  selectTab(initial.sensor);
+  refreshTabs().catch(() => {});
+  setInterval(() => refreshTabs().catch(() => {}), 1500);
+}).catch((e) => say(e.message, true));

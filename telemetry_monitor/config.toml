@@ -1,0 +1,14 @@
+sensor = "gyroscope"
+sample_rate_hz = 10
+window_s = 60
+seed = 42
+auto_mode = "max_gap" # off, interval, max_gap
+interval_s = 30       # One automatic fault per interval; type and axis are randomized.
+max_gap_s = 45        # Random gap in the upper half of this bound (simulation time).
+record_mode = "selective"   # selective, full
+detection_threshold_rad_s = 0.002
+battery_initial_soc_pct = 70
+battery_capacity_ah = 40
+battery_load_w = 250
+battery_solar_w = 450
+battery_speed = 60

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>航天器遥测监测</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/chart.js"></script>
+  <script defer src="/static/dashboard.js"></script>
+</head>
+<body>
+<main class="shell">
+  <header class="top">
+    <div><p class="eyebrow">模拟遥测工作台</p><h1>航天器实时监测</h1></div>
+    <div class="actions run-actions" aria-label="仿真运行控制">
+      <span id="connection" class="badge" role="status">连接中</span>
+      <button id="start" class="primary" type="submit" form="settings">开始新运行</button>
+      <button id="pause" type="button" disabled>暂停</button>
+      <button id="stop" type="button" disabled>停止</button>
+    </div>
+  </header>
+
+  <div id="device-tabs" class="device-tabs" role="tablist" aria-label="监测设备"></div>
+  <div id="device-panel" role="tabpanel" tabindex="0">
+
+  <section class="card plot-card" aria-labelledby="plot-title">
+    <div class="card-head">
+      <div><div class="title-row"><h2 id="plot-title">三轴角速度</h2><span id="view-mode" class="mode following">实时跟随</span></div><p id="plot-meta">等待数据 · rad/s</p></div>
+      <div id="legend" class="legend" aria-label="图例"></div>
+    </div>
+    <div id="plots">
+      <div class="plot-stage">
+        <p class="group-label" hidden></p>
+        <div class="canvas-wrap">
+          <canvas id="chart" class="telemetry-chart" role="img" aria-label="遥测曲线与异常区间" aria-describedby="plot-hint"></canvas>
+          <div id="point-tooltip" class="point-tooltip" hidden><strong></strong><output></output><small></small><em hidden></em></div>
+        </div>
+      </div>
+    </div>
+    <div class="timeline">
+      <div class="history"><label for="history">运行进度</label><input id="history" type="range" min="0" max="1000" step="any" value="1000" disabled></div>
+      <div class="actions view-actions"><button id="reset-view" type="button">重置缩放</button><button id="live" class="subtle" type="button">回到实时</button></div>
+    </div>
+    <div class="foot"><span id="range-label">实时跟随</span><span id="detector">示例检测器：等待数据</span></div>
+    <p id="device-status" class="plot-hint" hidden></p>
+    <p id="plot-hint" class="plot-hint">按住拖动平移 · 滚轮缩放 · 悬停查看采样点</p>
+  </section>
+
+  <div class="panels">
+    <section class="card">
+      <p class="step">01 · 运行设置</p><h2>采样、异常与录制</h2>
+      <form id="settings" class="stack">
+        <div class="fields">
+          <label>采样率（Hz）<input id="rate" type="number" min="1" max="50" step="1" value="10" required></label>
+          <label>显示窗口（秒）<input id="window" type="number" min="1" max="300" step="1" value="60" required></label>
+          <label>自动注入<select id="auto"><option value="off">关闭</option><option value="interval">固定频率，随机类型/轴</option><option value="max_gap" selected>随机间隔，不超过上限</option></select></label>
+          <label id="interval-row" hidden>每隔多少秒<input id="interval" type="number" min="1" max="86400" step="any" value="30" required></label>
+          <label id="gap-row">最大间隔（秒）<input id="gap" type="number" min="1" max="86400" step="any" value="45" required></label>
+          <label>录制模式<select id="mode"><option value="selective" selected>选择性录制</option><option value="full">全程录制</option></select></label>
+        </div>
+        <fieldset id="battery-settings" hidden>
+          <legend>电池模型参数</legend>
+          <div class="fields">
+            <label>初始 SOC（%）<input id="battery_initial_soc_pct" type="number" min="5" max="100" step="any" value="70" required></label>
+            <label>电池容量（Ah）<input id="battery_capacity_ah" type="number" min="0.001" max="10000" step="any" value="40" required></label>
+            <label>用电负载（W）<input id="battery_load_w" type="number" min="0" max="10000" step="any" value="250" required></label>
+            <label>光照段发电功率（W）<input id="battery_solar_w" type="number" min="0" max="10000" step="any" value="450" required></label>
+            <label>电池模型时间倍率<input id="battery_speed" type="number" min="1" max="600" step="any" value="60" required></label>
+          </div>
+        </fieldset>
+        <p>运行设置在开始新运行时生效。显示窗口可随时调整。</p>
+      </form>
+    </section>
+    <section class="card">
+      <p class="step">02 · 观察异常</p><h2>手动注入</h2>
+      <form id="inject" class="stack">
+        <div class="fields">
+          <label>异常类型<select id="kind"><option value="spike">尖峰</option><option value="offset">偏置</option><option value="stuck">卡死</option></select></label>
+          <label>目标通道<select id="axis"><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select></label>
+          <label id="duration-row" hidden>持续时间（秒）<input id="duration" type="number" min="0.01" max="300" step="any" value="2" required></label>
+          <label id="amplitude-row"><span id="amplitude-label">幅值</span><input id="amplitude" type="number" min="0.000001" max="1" step="any" value="0.006" required></label>
+        </div>
+        <div class="actions"><button id="trigger" class="danger" type="submit" disabled>立即注入</button></div>
+        <p id="last-fault">尖峰影响一个采样点。指令作用于下一条尚未推送的样本。</p>
+      </form>
+    </section>
+    <section class="card">
+      <p class="step">03 · 保存结果</p><h2>录制与导出</h2>
+      <div class="stack">
+        <p id="record-status">未录制</p>
+        <div class="actions"><button id="record" type="button" disabled>开始录制</button><button id="refresh" type="button">刷新文件</button></div>
+        <ul id="files"><li>暂无已完成的录制</li></ul>
+      </div>
+    </section>
+  </div>
+  <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  </div>
+</main>
+</body>
+</html>
