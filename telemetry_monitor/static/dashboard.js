@@ -10,6 +10,7 @@ const statusText = {idle: "等待启动", running: "运行中", paused: "已暂�
 const SLIDER_MAX = 1000;
 const MIN_SPAN = 1, MAX_SPAN = 300;
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const clockTime = (value) => new Date(value * 1000).toLocaleTimeString("zh-CN", {hour12: false});
 let state = null, runId = null, samples = [], live = true, viewEnd = 0, zoomSpan = null;
 let pendingDraw = false, busy = false, playbackPage = null, playbackTimer = null, playbackRequest = null;
 const yViews = new Map();
@@ -228,17 +229,19 @@ function lowerBound(time, rows = samples) {
 }
 
 function viewport() {
+  const origin = state?.epoch ?? 0;
   const newest = samples.at(-1)?.t_s ?? 0;
   const span = zoomSpan ?? clamp($("window").valueAsNumber || state?.settings.window_s || 60, MIN_SPAN, MAX_SPAN);
-  const earliestEnd = Math.min(span, newest);
-  const right = live ? newest : clamp(viewEnd, 0, newest);
+  const earliestEnd = Math.min(origin + span, newest);
+  const right = live ? newest : clamp(viewEnd, origin, newest);
   return {left: right - span, right, span, newest, earliestEnd};
 }
 
 function needsPlayback(left, right) {
-  if (!runId || !samples.length || Math.max(0, left) >= samples[0].t_s - 1e-8) return false;
+  const origin = state?.epoch ?? 0;
+  if (!runId || !samples.length || Math.max(origin, left) >= samples[0].t_s - 1e-8) return false;
   // Only the portion earlier than the SSE buffer must come from disk.
-  return !playbackPage || playbackPage.start > Math.max(0, left) + 1e-8 ||
+  return !playbackPage || playbackPage.start > Math.max(origin, left) + 1e-8 ||
     playbackPage.end < Math.min(right, samples[0].t_s) - 1e-8;
 }
 
@@ -249,7 +252,7 @@ function loadPlayback() {
     const {left, right, newest, span} = viewport();
     if (!needsPlayback(left, right)) return;
     const padding = clamp(span / 3, 2, 30);
-    const start = Math.max(0, left - padding);
+    const start = Math.max(state?.epoch ?? 0, left - padding);
     const end = Math.min(newest, right + padding);
     const requestRun = runId, controller = new AbortController();
     playbackRequest = controller;
@@ -285,12 +288,12 @@ function draw() {
   slider.disabled = newest - earliestEnd < 0.001;
   slider.value = live || slider.disabled ? SLIDER_MAX : clamp(SLIDER_MAX * (right - earliestEnd) / (newest - earliestEnd), 0, SLIDER_MAX);
   slider.style.setProperty("--progress", `${slider.valueAsNumber / 10}%`);
-  slider.setAttribute("aria-valuetext", live ? "实时" : `回看到 ${right.toFixed(1)} 秒`);
+  slider.setAttribute("aria-valuetext", live ? "实时" : `回看到 ${clockTime(right)}`);
   const device = state?.device;
   $("plot-meta").textContent = `${statusText[state?.status] ?? "等待连接"} · ${device?.label ?? "遥测"} · ${state?.settings.sample_rate_hz ?? 10} Hz`;
   $("view-mode").textContent = live ? "实时跟随" : "自由视图";
   $("view-mode").classList.toggle("following", live);
-  $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${left.toFixed(1)} – ${right.toFixed(1)} s · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
+  $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${clockTime(left)} – ${clockTime(right)} · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
   const hits = latest?.detected_axes ?? [];
   $("detector").textContent = latest ? `示例检测器（最新帧）：${hits.length ? hits.map((key) => channelLabel(device, key)).join("、") + " 异常" : "无异常"}` : "示例检测器：等待数据";
   $("detector").classList.toggle("hit", hits.length > 0);
@@ -345,7 +348,7 @@ $("inject").addEventListener("submit", (e) => {
   act(async () => {
     const f = await request(devicePath("/api/faults"), {kind: $("kind").value, axis: $("axis").value,
       duration_s: $("duration").valueAsNumber || 2, amplitude: $("amplitude").disabled ? null : $("amplitude").valueAsNumber});
-    $("last-fault").textContent = `已触发 ${channelLabel(state.device, f.axis)} · ${state.device.faults[f.kind].label} · ${f.start_s.toFixed(2)} – ${f.end_s.toFixed(2)} s`;
+    $("last-fault").textContent = `已触发 ${channelLabel(state.device, f.axis)} · ${state.device.faults[f.kind].label} · ${clockTime(f.start_s)} – ${clockTime(f.end_s)}`;
   });
 });
 $("auto").onchange = configVisibility;

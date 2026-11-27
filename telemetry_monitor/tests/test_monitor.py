@@ -93,7 +93,8 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         sim.pause()
         for _ in range(303):
             sim.tick()
-        self.assertEqual((sim.samples[0]["t_s"], sim.samples[-1]["t_s"]), (2, 302))
+        self.assertAlmostEqual(sim.samples[0]["t_s"], sim.epoch + 2, places=6)
+        self.assertAlmostEqual(sim.samples[-1]["t_s"], sim.epoch + 302, places=6)
         stream = telemetry(sim, f"{sim.run_id}:0", history=True, labels=False)
         try:
             self.assertEqual(payload(await anext(stream))["samples"], [])
@@ -185,17 +186,18 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         sim = self.sim
         setup = Settings(auto_mode="off", sample_rate_hz=1)
         sim.start(setup)
+        epoch = sim.epoch
         sim.manual(FaultRequest())
         sim.pause()
         for _ in range(370):
             sim.tick()
         sim.stop()
-        self.assertGreater(sim.samples[0]["t_s"], 60)
+        self.assertAlmostEqual(sim.samples[0]["t_s"], epoch + 69, places=6)
         self.assertEqual(self.csv.available(), [])
-        old = sim.playback(0, 60)
+        old = sim.playback(epoch, epoch + 60)
         self.assertEqual([s["seq"] for s in old[:61]], list(range(61)))
         self.assertTrue(old[0]["is_anomaly"])
         self.assertFalse(old[1]["is_anomaly"])
-        self.assertEqual(sim.playback(900, 950), [])
+        self.assertEqual(sim.playback(epoch + 900, epoch + 950), [])
         sim.start(setup)
-        self.assertEqual(sim.playback(0, 60), [])
+        self.assertEqual(sim.playback(epoch, epoch + 60), [])

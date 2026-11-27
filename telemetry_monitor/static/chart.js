@@ -46,6 +46,13 @@ class TelemetryChart {
     return ticks;
   }
 
+  static timeLabel(value, span) {
+    const date = new Date(value * 1000);
+    const pad = (n, width = 2) => String(n).padStart(width, "0");
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    return span < 120 ? `${clock}.${pad(date.getMilliseconds(), 3)}` : clock;
+  }
+
   static ranges(intervals, frame) {
     const ordered = intervals.map(({start_s, end_s}) => [Math.max(frame.x0, frame.px(start_s)),
       Math.min(frame.x1, frame.px(end_s))]).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
@@ -90,10 +97,11 @@ class TelemetryChart {
     }
     const xTicks = TelemetryChart.ticks(left, right, x1 - x0, w < 480 ? 86 : 72);
     ctx.textAlign = "center";
-    for (const {value, text} of xTicks) if (value >= 0) {
+    for (const {value} of xTicks) if (value >= 0) {
       const x = px(value);
       ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
-      const label = `${text} s`, half = ctx.measureText(label).width / 2;
+      const label = TelemetryChart.timeLabel(value, right - left);
+      const half = ctx.measureText(label).width / 2;
       ctx.fillText(label, Math.max(half + 2, Math.min(w - half - 2, x)), y1 + 19);
     }
     ctx.strokeStyle = colors.edge;
@@ -263,7 +271,7 @@ class TelemetryChart {
     this.dot(x, y, 4.2, flags.length ? this.colors.fault : this.seriesColor(axis, f.metadata[axis]?.index ?? f.axes.indexOf(axis)), true);
     this.tooltip.querySelector("strong").textContent = f.metadata[axis]?.label ?? axis;
     this.tooltip.querySelector("output").textContent = `${row.values[axis].toFixed(7)}${f.unit === "1" ? "" : ` ${f.unit}`}`;
-    this.tooltip.querySelector("small").textContent = `t = ${row.t_s.toFixed(3)} s · #${row.seq}` +
+    this.tooltip.querySelector("small").textContent = `t = ${TelemetryChart.timeLabel(row.t_s, f.right - f.left)} · #${row.seq}` +
       (row.context?.model_time_s == null ? "" : ` · 模型 ${row.context.model_time_s.toFixed(1)} s`);
     const fault = this.tooltip.querySelector("em");
     fault.textContent = [...new Set(flags.map((item) => kinds[item.kind] || item.kind))].join(" / ");

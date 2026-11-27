@@ -90,7 +90,7 @@ class OnlineSessionTest(unittest.IsolatedAsyncioTestCase):
                         sim.manual(FaultRequest(kind=kind, axis=rule["targets"][0]))
                         sim.tick()
                         sim.stop()
-                        sample = sim.playback(0, 1)[1]
+                        sample = sim.playback(sim.epoch, sim.epoch + 1)[1]
                         self.assertTrue(sample["is_anomaly"])
                         self.assertEqual(sample["sensor"], name)
                         file, = Path(directory).glob(f"{name}-*.csv")

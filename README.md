@@ -50,7 +50,7 @@ telemetry_monitor/                  # 仓库根目录
 
 ## 使用
 
-1. 在顶部设备标签栏选设备，设置采样率和自动注入模式，再点 **开始新运行**。同法可启动其他设备，它们各自采样、暂停和录制；切换标签只切换视图。对某个设备开始新运行，只会重置该设备并结清它上一轮的录制。固定频率模式按设定间隔触发；最大间隔模式随机挑选间隔，首个事件也受上限约束。两种模式都随机选择当前设备支持的故障。间隔以 `t_s` 计时，暂停不计入。
+1. 在顶部设备标签栏选设备，设置采样率和自动注入模式，再点 **开始新运行**。同法可启动其他设备，它们各自采样、暂停和录制；切换标签只切换视图。对某个设备开始新运行，只会重置该设备并结清它上一轮的录制。固定频率模式按设定间隔触发；最大间隔模式随机挑选间隔，首个事件也受上限约束。两种模式都随机选择当前设备支持的故障。间隔以绝对时间 `t_s` 计时，暂停不计入。
 2. 手动故障菜单会随正在运行的设备更换。指令作用于下一条未推送样本；尖峰只占一条样本，其他故障按设定持续时间结束。
 3. 曲线默认以 **60 秒**固定宽度跟随最新数据。按住绘图区拖动可同时平移时间和幅值坐标，松手保留视图，后端继续采样。滑块向左可回看本次运行的任意时段，拖回最右端或点 **回到实时** 恢复跟随。滚轮按同一相对倍率缩放横纵轴（时间窗口 1–300 秒）：实时跟随时固定最新端，回看时以鼠标位置为锚点。点击 **重置缩放** 恢复设置中的时间窗口和 Y 轴自动量程。
 4. 点击图例中的通道名称可隐藏或恢复对应曲线。各标签保留自己的曲线选择和视图。悬停可查看通道、数值、单位、时间和样本序号。多单位图共享横轴，每个子图有独立纵轴。异常区间**只加粗并标红受影响的曲线**；星敏缺测留空，曲线断开。右下角是独立的示例残差检测结果。
@@ -93,6 +93,28 @@ telemetry_monitor/                  # 仓库根目录
 
    一条连接逐行接收所有设备的实时 JSON。只需某类时加 `?sensor=gyroscope`；试收 100 条时加 `?limit=100`。网页仍可手动注入故障，板卡 `run_id` 固定为设备名，`session_id` 对应录制 CSV 的 `run_id`。
 
+### 在板卡上保存为 JSON 文件
+
+`telemetry_monitor/board_recorder.py` 只用 Python 标准库，不需要安装依赖。它在板卡上连接 `127.0.0.1:18000`，把数据按行写入 JSON Lines（NDJSON）文件。每启动一次生成一个文件，文件名用启动时刻的时间戳，例如 `/data/telemetry/telemetry-20261127_103000-all.jsonl`。
+
+1. 把脚本复制到板卡（只需这一个文件）：
+
+   ```powershell
+   scp telemetry_monitor/board_recorder.py root@192.168.5.8:/root/
+   ```
+
+2. 保持 SSH 转发窗口打开，在**板卡的 SSH 终端**运行：
+
+   ```bash
+   python3 /root/board_recorder.py
+   # 只收陀螺仪、最多 1000 条、改保存目录
+   python3 /root/board_recorder.py --sensor gyroscope --limit 1000 --directory /data/telemetry
+   ```
+
+3. 按 `Ctrl+C` 停止。文件每行是一个完整 JSON 样本，字段与 `/api/board/stream` 相同，可直接用 `jq`、`pandas.read_json(lines=True)` 等工具读取。
+
+参数：`--url`（默认 `http://127.0.0.1:18000/api/board/stream`）、`--sensor`（默认 `all`）、`--directory`（默认 `/data/telemetry`）、`--limit`（默认不限）、`--timeout`（读取超时秒数，`0` 表示不超时）。断线后重新运行会新建一个带新时间戳的文件。
+
 ## Agent 接入
 
 在网页启动运行后，用 `sensor` 指定要订阅的设备：
@@ -101,8 +123,8 @@ telemetry_monitor/                  # 仓库根目录
 curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 ```
 
-- `sample` 事件包含 `run_id`、设备 `sensor`、序号 `seq`、运行时间 `t_s`、通道 `values`、工况 `context`、`is_anomaly`、`faults` 和 `detected_axes`。每个故障携带来源、受影响的 `channels`、类型、生效标记及半开区间 `[start_s, end_s)`。`GET /api/devices` 列出通道和单位；CSV 将通道展开为带单位后缀的列，并以空单元格表示缺测。
-- `?labels=false` 只传读数，适合在线检测；`?history=true` 首次连接会先发送最近 5 分钟缓存。支持 `Last-Event-ID`（`run_id:seq`）补收；缓存过期会收到 `gap`，新一轮仿真会收到 `reset`。更早的样本可用 `GET /api/history?run_id=…&start_s=…&end_s=…` 分段回取（每次最多 420 秒）。
+- `sample` 事件包含 `run_id`、设备 `sensor`、序号 `seq`、绝对时间 `t_s`（Unix 秒）、通道 `values`、工况 `context`、`is_anomaly`、`faults` 和 `detected_axes`。每个故障携带来源、受影响的 `channels`、类型、生效标记及半开区间 `[start_s, end_s)`。`GET /api/devices` 列出通道和单位；CSV 将通道展开为带单位后缀的列，并以空单元格表示缺测。
+- `?labels=false` 只传读数，适合在线检测；`?history=true` 首次连接会先发送最近 5 分钟缓存。支持 `Last-Event-ID`（`run_id:seq`）补收；缓存过期会收到 `gap`，新一轮仿真会收到 `reset`。更早的样本可用 `GET /api/history?run_id=…&start_s=…&end_s=…` 分段回取（`start_s`/`end_s` 为绝对 Unix 时间，每次最多 420 秒）。
 - 无需网页也可以 `POST /api/run?sensor=accelerometer` 开始，用 `POST /api/faults?sensor=accelerometer` 手动注入。`GET /api/sessions` 查看所有设备的运行和录制状态。请求格式见 <http://127.0.0.1:8000/docs>。
 
 ## 扩展

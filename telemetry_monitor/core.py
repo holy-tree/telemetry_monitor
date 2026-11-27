@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from math import ceil, cos, floor, pi, sin
 import random
+import time
 from typing import Literal, Protocol
 from uuid import uuid4
 
@@ -81,6 +82,7 @@ class FaultInjector:
         self.previous: dict[str, float | None] = {}
         self.rules = DEVICES[settings.sensor]["faults"]
         self.created = 0
+        self.time_origin = 0.0
         self.next_auto = self._next(0)
 
     def _next(self, last_seq: int) -> int | None:
@@ -105,7 +107,8 @@ class FaultInjector:
             ("power", "current") if spec.kind == "charge_limit" else (spec.axis,))
         self.created += 1
         fault = Fault(f"f{self.created}", spec.kind, spec.axis, source, seq, end,
-                      seq / rate, end / rate, amplitude, affected)
+                      self.time_origin + seq / rate, self.time_origin + end / rate,
+                      amplitude, affected)
         self.faults.append(fault)
         return fault
 
@@ -184,6 +187,7 @@ class Simulator:
         self.source = None
         self.injector = None
         self.run_id = None
+        self.epoch = 0.0
         self.seq = 0
         self.samples: deque[dict] = deque()
         self.history: RunHistory | None = None
@@ -203,7 +207,7 @@ class Simulator:
     def snapshot(self):
         sensor = self.settings.sensor
         return {"status": self.status, "settings": self.settings.model_dump(),
-                "run_id": self.run_id, "history_s": HISTORY_S,
+                "run_id": self.run_id, "epoch": self.epoch, "history_s": HISTORY_S,
                 "sensor": sensor, "device": DEVICES[sensor], "channels": SOURCES[sensor].channels,
                 "unit": SOURCES[sensor].unit,
                 "recording": self.recorder.active_name, "error": self.error}
@@ -226,6 +230,8 @@ class Simulator:
             raise
         self.close_history()
         self.history = history
+        self.epoch = time.time()
+        injector.time_origin = self.epoch
         self.settings, self.source, self.injector = settings, source, injector
         self.thresholds = {channel["id"]: channel["threshold"] for channel in device_channels(settings.sensor)}
         if settings.sensor == "gyroscope":
@@ -245,12 +251,12 @@ class Simulator:
         if self.history is None or not self.seq:
             return []
         rate = self.settings.sample_rate_hz
-        newest = (self.seq - 1) / rate
+        newest = self.epoch + (self.seq - 1) / rate
         if start_s > newest:
             return []
         # Include the adjacent sample on either side so lines reach the plot edges.
-        return self.history.read(max(0, floor(start_s * rate) - 1),
-                                 min(self.seq - 1, ceil(min(end_s, newest) * rate) + 1))
+        return self.history.read(max(0, floor((start_s - self.epoch) * rate) - 1),
+                                 min(self.seq - 1, ceil((min(end_s, newest) - self.epoch) * rate) + 1))
 
     def pause(self):
         if self.status != "running":
@@ -301,12 +307,13 @@ class Simulator:
         return {channel["id"]: channel["unit"] for channel in device_channels(sensor)}
 
     def tick(self):
-        t_s = self.seq / self.settings.sample_rate_hz
+        sim_s = self.seq / self.settings.sample_rate_hz
+        t_s = self.epoch + sim_s
         if self.settings.sensor == "battery":
             active = [f for f in self.injector.prepare(self.seq) if f.kind == "charge_limit"]
             limit = max(active, key=lambda f: (f.source == "manual", f.start_seq), default=None)
             self.source.charge_fraction = 1 - limit.amplitude if limit else 1
-        reading = self.source.read(t_s)
+        reading = self.source.read(sim_s)
         context = reading.context.copy()
         values, faults = self.injector.apply(self.seq, reading.values, context)
         # Simple reference-residual detector; it does not consume any injection labels.
