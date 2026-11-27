@@ -95,7 +95,7 @@ telemetry_monitor/                  # 仓库根目录
 
 ### 在板卡上保存为 JSON 文件
 
-`telemetry_monitor/board_recorder.py` 只用 Python 标准库，不需要安装依赖。它在板卡上连接 `127.0.0.1:18000`，把数据按行写入 JSON Lines（NDJSON）文件。每启动一次生成一个文件，文件名用启动时刻的时间戳，例如 `/data/telemetry/telemetry-20261127_103000-all.jsonl`。
+`telemetry_monitor/board_recorder.py` 只用 Python 标准库，不需要安装依赖，兼容板卡上常见的 Python 3.6 及以上版本。它在板卡上连接 `127.0.0.1:18000`，把数据按行写入 JSON Lines（NDJSON）文件。每启动一次生成一个文件，文件名用启动时刻的时间戳，例如 `/data/telemetry/telemetry-20261127_103000-all.jsonl`。
 
 1. 把脚本复制到板卡（只需这一个文件）：
 

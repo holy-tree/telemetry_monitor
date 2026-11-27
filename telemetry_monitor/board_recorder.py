@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 import json
 import sys
+from typing import Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -47,7 +48,7 @@ def output_path(directory: Path, sensor: str) -> Path:
     return path
 
 
-def stream_url(url: str, sensor: str, limit: int | None) -> str:
+def stream_url(url: str, sensor: str, limit: Optional[int]) -> str:
     query = {}
     if sensor != "all":
         query["sensor"] = sensor
@@ -56,7 +57,7 @@ def stream_url(url: str, sensor: str, limit: int | None) -> str:
     return f"{url}?{urlencode(query)}" if query else url
 
 
-def samples(url: str, timeout: float | None):
+def samples(url: str, timeout: Optional[float]):
     request = Request(url, headers={"Accept": "application/x-ndjson"})
     with urlopen(request, timeout=timeout) as response:
         if response.status != 200:
