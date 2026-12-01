@@ -28,9 +28,8 @@ INTERFACES = """## 三个接口
 | `case` | `str`：`normal` 或 `fault` | 同工况正常组，或注入 X 轴偏置的故障组。 |
 | `directory` | `pathlib.Path` | 本轮数据的写入目录。 |
 
-- **返回值**：`dict`，包含设备、采样率、种子、帧数、故障配置和 `evaluation`（运行 ID、评测窗口、通道及单位）。
-- **遥测 CSV**：`channel`（通道名，字符串）、`t_s`（时间戳，Unix 秒）、`value`（数值，缺测留空）。
-- **固定配置**：采样率和种子由 A1 脚本设定。
+- **函数返回运行信息**（`dict`）：设备、采样率、种子、帧数和故障配置。调用方用这些信息组织后续流程，其中 `evaluation` 提供运行 ID、评测窗口、通道及单位。
+- **逐帧读数写入 `telemetry.csv`**，供检测器读取。每行记录一个通道在某一时刻的读数：`channel`（通道名）、`t_s`（Unix 秒）、`value`（数值，缺测留空）。
 
 ```powershell
 uv run python -B a1/generate.py fault a1/out/manual/fault
@@ -47,7 +46,10 @@ uv run python -B a1/generate.py fault a1/out/manual/fault
 | `sample_rate_hz` | 正数 | 采样率（Hz），用于确定采样间隔。 |
 | `window` | `dict[str, 数值]` | `start_s`、`end_s`，用来约束告警区间。 |
 
-返回 `dict`：`channels`（字符串数组）、`prediction_count`（整数）、`detection_s`（浮点数，秒）、`algorithm`（字符串）。预测通过 `predictions_path` 写出为 JSON 数组，每项包含 `channel`（字符串）、`start_s` 和 `end_s`（Unix 秒数值）；无告警时为 `[]`。检测器只用读数和采样配置，不接收真值。
+- **预测**：写入 `predictions_path` 的 JSON 数组，每条含 `channel`（通道名）、`start_s`、`end_s`（Unix 秒）。无告警写 `[]`。
+- **函数返回**：检测摘要（`dict`）：通道列表 `channels`、告警数 `prediction_count`、耗时 `detection_s`（秒）、算法 `algorithm`。
+
+检测只使用遥测读数和采样配置。
 
 ```powershell
 uv run python -B a1/detector.py a1/out/manual/fault
@@ -57,17 +59,19 @@ uv run python -B a1/detector.py a1/out/manual/fault
 
 **请求体采用 `schema_v0.1`**，即 JSON 中的 `"schema_version": "0.1"`。请求类型为 `application/json`。除 `run_id` 外，下列字段均必填；示例可组合成同一次陀螺仪评分请求。
 
-| 参数 | 类型 | 含义 | 示例值 |
-| --- | --- | --- | --- |
-| `schema_version` | 字符串 | 请求数据契约版本，固定为 `"0.1"`。 | `"0.1"` |
-| `time_unit` | 字符串 | 时间单位，固定为 `"unix_s"`。 | `"unix_s"` |
-| `run_id` | 字符串（可选） | 运行标识，响应原样回传。 | `"gyro-fault-demo"` |
-| `window` | 对象 | `start_s`、`end_s` 均为数值，指定评分窗口。 | `{"start_s":1764157800,"end_s":1764157820}` |
-| `channels` | 非空对象数组 | 每项含 `id`、`unit`（均为字符串）；声明评分通道及其单位。 | `[{"id":"gyroscope_x","unit":"rad/s"}]` |
-| `truth` | 对象数组 | 每项含 `event_id`、`channel`、`category`（字符串）和 `start_s`、`end_s`（数值）。A1 使用 `Anomaly`，无真值时传 `[]`。 | `[{"event_id":"f1","channel":"gyroscope_x","category":"Anomaly","start_s":1764157805,"end_s":1764157810}]` |
-| `predictions` | 对象数组 | 每项含 `channel`（字符串）和 `start_s`、`end_s`（数值）。无告警时传 `[]`。 | `[{"channel":"gyroscope_x","start_s":1764157805.2,"end_s":1764157810}]` |
+| 参数 | 类型 | 含义与示例 |
+| --- | --- | --- |
+| `schema_version` | 字符串 | 请求格式版本，固定为 `"0.1"`。 |
+| `time_unit` | 字符串 | 固定为 `"unix_s"`；起止时间都填 Unix 秒数值。 |
+| `run_id` | 字符串（可选） | 运行标识，原样回传，如 `"gyro-fault-demo"`。 |
+| `window` | 对象 | 评分起止时间：`{"start_s":1764157800,"end_s":1764157820}`。 |
+| `channels` | 非空对象数组 | 评分通道及单位：`[{"id":"gyroscope_x","unit":"rad/s"}]`。 |
+| `truth` | 对象数组 | 真实异常区间，如 `[{"event_id":"f1","channel":"gyroscope_x","category":"Anomaly","start_s":1764157805,"end_s":1764157810}]`。无真值填 `[]`。 |
+| `predictions` | 对象数组 | 检测器告警区间，如 `[{"channel":"gyroscope_x","start_s":1764157805.2,"end_s":1764157810}]`。无告警填 `[]`。 |
 
-返回 HTTP `200` 与 JSON 对象：`status`（字符串，`ok` 或 `not_applicable`）、`metrics`（对象，包含数值或 `null` 的 F0.5、召回率，以及检出、漏报和误报计数）、`channel_results`（逐通道结果数组）、`events` 与 `predictions`（匹配详情数组）。错误时返回非 `200` 和 `{"error":"错误说明"}`。
+- **成功（HTTP `200`）**：`status` 为 `ok` 或 `not_applicable`；`metrics` 包含 F0.5、召回率和检出、漏报、误报计数。F0.5 或召回率不适用时为 `null`。
+- **结果明细**：`channel_results` 为逐通道结果，`events` 和 `predictions` 为匹配详情。
+- **请求失败**：返回非 `200` 和 `{"error":"错误说明"}`。
 
 启动 ESA 后，在仓库根目录运行以下命令，用已经生成的故障组请求示范直接调用：
 
@@ -77,9 +81,11 @@ curl.exe -sS -H 'Content-Type: application/json' --data-binary '@a1/out/acceptan
 
 ## 对齐规则
 
-- **时间统一**：生成器的 `t_s`、检测器的区间端点和评估器的窗口均使用 Unix 秒数值（可带小数，不需要转成 ISO 8601 字符串）。窗口、真值和预测统一用 `[start_s, end_s)`，仅接触端点不算命中。
-- **通道和单位对齐**：用 `{sensor}_{本地通道名}` 作为评分 ID，例如 UDP `gyroscope` 的 `values.x` 对应 `gyroscope_x`。真值和预测都引用 `channels[].id`，单位从设备定义取值（如 `rad/s`）并在 `channels[].unit` 声明。无需重命名为 `channel_N`，评分器不做单位换算。仿真运行 UUID 对应在线样本的 `session_id`，也是 A1 评分请求的 `run_id`。
-- **标签统一**：只把 `effective=true` 的样本按故障 ID 与通道合并为连续真值区间；单帧结束边界为下一采样时刻。同一故障分段或影响多通道时复用 `event_id`，类别统一为 `Anomaly`。未生效的注入只记在独立的注入记录中，不计真值；真值不传给检测器。
+- **时间用同一套时钟**：遥测、告警和评分窗口都填 Unix 秒。比如故障从本轮第 5 秒开始，传的是「本轮开始的 Unix 秒 + 5」。区间包含开始、不包含结束：真值在第 10 秒结束，告警恰好从第 10 秒开始，两段没有重叠，不算命中。
+- **同一个通道用同一个名字**：陀螺仪的 X 轴在 UDP 里是 `gyroscope` 的 `values.x`，评分时统一叫 `gyroscope_x`。真值和告警都用这个名字；单位 `rad/s` 在 `channels` 里声明。
+- **真值只记实际生效的故障**：比如计划注入 5 秒，但只生效了 3 秒，真值就只记那 3 秒。同一故障有多段或影响多个通道时，沿用同一个 `event_id`；A1 的故障类别是 `Anomaly`。检测器只看遥测，评估器才用真值核对告警。
+
+对应同一轮运行时，评分请求的 `run_id` 使用 UDP 样本的 `session_id`。
 
 ## 开发者接入速览
 
