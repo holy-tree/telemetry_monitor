@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from math import ceil, cos, floor, pi, sin
 import random
@@ -179,11 +180,13 @@ class FaultInjector:
 
 class Simulator:
     def __init__(self, settings: Settings, recorder: RecordingSink,
-                 source_factory=None, injector_factory=FaultInjector):
+                 source_factory=None, injector_factory=FaultInjector, *,
+                 sample_sink: Callable[[dict], None] | None = None):
         self.settings = settings
         self.recorder = recorder
         self.source_factory = source_factory
         self.injector_factory = injector_factory
+        self.sample_sink = sample_sink
         self.source = None
         self.injector = None
         self.run_id = None
@@ -338,6 +341,8 @@ class Simulator:
             except OSError:
                 pass
             self.notify(True)
+        if self.sample_sink is not None:
+            self.sample_sink(sample)
         self.notify()
 
     async def _clock(self):

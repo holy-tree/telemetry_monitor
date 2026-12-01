@@ -23,6 +23,7 @@ telemetry_monitor/                  # 仓库根目录
 ├── .gitignore
 ├── pyproject.toml / uv.lock        # 运行环境
 ├── .venv/                          # uv 创建的虚拟环境（不提交）
+├── sender_sdk/                     # 独立 UDP 遥测发送 SDK
 └── telemetry_monitor/              # Python 包
     ├── __main__.py                 # 启动入口
     ├── server.py                   # HTTP / SSE / NDJSON 接口
@@ -32,9 +33,8 @@ telemetry_monitor/                  # 仓库根目录
     ├── devices.py                  # 设备、通道、故障规则注册表
     ├── recorder.py                 # CSV 录制
     ├── history.py                  # 运行时历史缓存
-    ├── board_tunnel.py             # 板卡 SSH 反向转发
     ├── config.toml                 # 默认配置
-    ├── BOARD_API.md                # 板卡接口文档
+    ├── BOARD_API.md                # 旧版 HTTP 板卡接口文档
     ├── model/                      # 内置仿真模型
     │   ├── basilisk/               # 独立运行所需的框架桩
     │   ├── gyro.py                 # 陀螺仪
@@ -71,51 +71,26 @@ telemetry_monitor/                  # 仓库根目录
 
 锂电池逐步调用内置的 `step_soc()`、开路电压模型和限充模型。周期日照和配置负载决定充放电需求，SOC 每步接着上一帧累计；**放电为正，充电为负**。前三种电池故障只改变上报读数，充电能力受限会改变实际电流、功率和后续 SOC。默认 `60×` 表示运行 1 秒推进电池模型 60 秒，在 `context.model_time_s` 可见。此处使用简化日照、固定容量和估算包电压，不运行 STK，也不计算长期 SOH。
 
-## 板卡接收实时数据
+## 对外发送遥测（UDP）
 
-供板卡侧对接的请求参数、字段、单位和接收规则见 [板卡遥测接口说明](telemetry_monitor/BOARD_API.md)。
+板卡或检测 Agent 的实时遥测统一使用 [sender_sdk UDP v1](sender_sdk/README.md)。在仿真电脑的仓库根目录运行，目标 IP 和端口按接收端配置填写：
 
-1. 在仓库根目录运行 `uv run -m telemetry_monitor`。
-2. 在本地 **另开一个 PowerShell 终端**，启动六类设备，再建立转发并保持窗口打开：
+```powershell
+uv run -m telemetry_monitor --udp-host 192.168.5.8 --udp-port 18001
+```
 
-   ```powershell
-   curl.exe -fsS -X POST 'http://127.0.0.1:8000/api/run/all'
-   uv run -m telemetry_monitor.board_tunnel root@192.168.5.8
-   ```
+在网页点击 **开始新运行** 即可发送对应设备的样本；也可用下面的本地控制请求启动六类设备：
 
-   这会执行 `ssh -N -o ExitOnForwardFailure=yes -p 22 -R 127.0.0.1:18000:127.0.0.1:8000 root@192.168.5.8`。`-N` 只建立转发，不打开远程命令行；`-R` 把板卡的 `127.0.0.1:18000` 转到电脑的 `127.0.0.1:8000`；`ExitOnForwardFailure=yes` 在转发失败时退出。如果本地仿真端口改成了 `8001`，给转发命令加 `--local-port 8001`。
+```powershell
+curl.exe -fsS -X POST 'http://127.0.0.1:8000/api/run/all'
+```
 
-3. 在**已登录板卡的 SSH 终端**运行：
+- 每条新样本直接入 SDK 队列，默认按 20 毫秒合包，每个 UDP 数据报最多 1200 字节。发送实时数据无需建立 SSH 隧道。
+- `device_id` 和兼容字段 `run_id` 使用设备名（例如 `gyroscope`），`session_id` 对应本轮录制 CSV 的 `run_id`。`seq` 按设备、按轮计数，`t_s` 保留仿真的 Unix 秒时间戳。
+- 发送样本包含故障作用后的读数，不附带真值或检测标签。暂停不再产生新样本；已入队的样本仍会发送。UDP 没有接收确认；队列满时跳过该条并记录告警，不阻塞仿真。
+- 不填写 `--udp-host` 时不对外发包，`--udp-port` 的默认值为 `18001`。
 
-   ```bash
-   curl -fN 'http://127.0.0.1:18000/api/board/stream'
-   ```
-
-   一条连接逐行接收所有设备的实时 JSON。只需某类时加 `?sensor=gyroscope`；试收 100 条时加 `?limit=100`。网页仍可手动注入故障，板卡 `run_id` 固定为设备名，`session_id` 对应录制 CSV 的 `run_id`。
-
-### 在板卡上保存为 JSON 文件
-
-`telemetry_monitor/board_recorder.py` 只用 Python 标准库，不需要安装依赖，兼容板卡上常见的 Python 3.6 及以上版本。它在板卡上连接 `127.0.0.1:18000`，把数据按行写入 JSON Lines（NDJSON）文件。每启动一次生成一个文件，文件名用启动时刻的时间戳，例如 `/data/telemetry/telemetry-20261127_103000-all.jsonl`。
-
-1. 把脚本复制到板卡（只需这一个文件）：
-
-   ```powershell
-   scp telemetry_monitor/board_recorder.py root@192.168.5.8:/root/
-   ```
-
-2. 保持 SSH 转发窗口打开，在**板卡的 SSH 终端**运行：
-
-   ```bash
-   python3 /root/board_recorder.py
-   # 只收陀螺仪、最多 1000 条、改保存目录
-   python3 /root/board_recorder.py --sensor gyroscope --limit 1000 --directory /data/telemetry
-   ```
-
-3. 按 `Ctrl+C` 停止。文件每行是一个完整 JSON 样本，字段与 `/api/board/stream` 相同，可直接用 `jq`、`pandas.read_json(lines=True)` 等工具读取。
-
-参数：`--url`（默认 `http://127.0.0.1:18000/api/board/stream`）、`--sensor`（默认 `all`）、`--directory`（默认 `/data/telemetry`）、`--limit`（默认不限）、`--timeout`（读取超时秒数，`0` 表示不超时）。断线后重新运行会新建一个带新时间戳的文件。
-
-## Agent 接入
+## 本地调试接口
 
 在网页启动运行后，用 `sensor` 指定要订阅的设备：
 
@@ -126,6 +101,10 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 - `sample` 事件包含 `run_id`、设备 `sensor`、序号 `seq`、绝对时间 `t_s`（Unix 秒）、通道 `values`、工况 `context`、`is_anomaly`、`faults` 和 `detected_axes`。每个故障携带来源、受影响的 `channels`、类型、生效标记及半开区间 `[start_s, end_s)`。`GET /api/devices` 列出通道和单位；CSV 将通道展开为带单位后缀的列，并以空单元格表示缺测。
 - `?labels=false` 只传读数，适合在线检测；`?history=true` 首次连接会先发送最近 5 分钟缓存。支持 `Last-Event-ID`（`run_id:seq`）补收；缓存过期会收到 `gap`，新一轮仿真会收到 `reset`。更早的样本可用 `GET /api/history?run_id=…&start_s=…&end_s=…` 分段回取（`start_s`/`end_s` 为绝对 Unix 时间，每次最多 420 秒）。
 - 无需网页也可以 `POST /api/run?sensor=accelerometer` 开始，用 `POST /api/faults?sensor=accelerometer` 手动注入。`GET /api/sessions` 查看所有设备的运行和录制状态。请求格式见 <http://127.0.0.1:8000/docs>。
+
+## 接入评测
+
+仿真实验可用 [A1 样例](a1/README.md) 提交到 `ESA_evaluate` 的 `POST /api/v1/evaluate`。统一使用 Unix 秒、原始通道名与单位；独立保存实际生效真值、注入计划和检测预测。Basilisk 独立运行方式见[内置模型说明](telemetry_monitor/model/README.md#basilisk-运行桩怎么工作)。
 
 ## 扩展
 

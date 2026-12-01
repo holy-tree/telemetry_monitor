@@ -1,8 +1,10 @@
-# 板卡遥测 API
+# 旧版板卡遥测 API（HTTP）
+
+新接入使用 [UDP 遥测发送](../README.md#对外发送遥测udp)。下文仅用于维护原有 HTTP/SSH 接入。
 
 ## 1. 获取实时数据
 
-**接口：** `GET /api/board/stream`，无请求体。仿真和 SSH 转发按 [启动步骤](../README.md#板卡接收实时数据) 配置后，在板卡终端执行：
+**接口：** `GET /api/board/stream`，无请求体。兼容旧接入时，先启动仿真，再在仿真电脑运行 `uv run -m telemetry_monitor.board_tunnel USER@HOST`，在板卡终端执行：
 
 ```bash
 curl -fN 'http://127.0.0.1:18000/api/board/stream'

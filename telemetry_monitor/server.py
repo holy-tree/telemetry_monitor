@@ -8,6 +8,7 @@ from itertools import islice
 import json
 import logging
 from pathlib import Path
+from time import monotonic
 import tomllib
 from typing import Literal
 
@@ -16,11 +17,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from sender_sdk import TelemetrySender
+
 from .core import FaultRequest, SensorName, Settings, Simulator
 from .devices import DEVICES
 from .recorder import CsvRecorder
 
 ROOT = Path(__file__).resolve().parent
+LOGGER = logging.getLogger(__name__)
 
 
 class RecordingRequest(BaseModel):
@@ -42,6 +46,13 @@ def public_sample(sample, labels):
         if public["context"].get("measurement_status") == "dropout":
             public["context"]["measurement_status"] = "unavailable"
     return public
+
+
+def board_sample(row):
+    sample = public_sample(row, labels=False)
+    sample["session_id"] = sample["run_id"]
+    sample["run_id"] = sample["sensor"]
+    return sample
 
 
 async def stream_updates(sim: Simulator, cursor: str | None, history: bool):
@@ -127,10 +138,7 @@ async def board_telemetry(sims: Sequence[Simulator], limit: int | None):
             rows = list(islice(sim.samples, offset, offset + 64))
             cursors[index] = session_id, rows[-1]["seq"] + 1
             for row in rows:
-                sample = public_sample(row, labels=False)
-                sample["session_id"] = sample["run_id"]
-                sample["run_id"] = sample["sensor"]
-                yield json.dumps(sample, ensure_ascii=False, separators=(",", ":")) + "\n"
+                yield json.dumps(board_sample(row), ensure_ascii=False, separators=(",", ":")) + "\n"
                 sent += 1
                 if sent == limit:
                     return
@@ -144,14 +152,32 @@ async def board_telemetry(sims: Sequence[Simulator], limit: int | None):
                 await asyncio.gather(*listeners, return_exceptions=True)
 
 
-def create_app(settings: Settings | None = None, recordings: Path | None = None):
+def create_app(settings: Settings | None = None, recordings: Path | None = None, *,
+               udp_target: tuple[str, int] | None = None):
     if settings is None:
         with (ROOT / "config.toml").open("rb") as f:
             settings = Settings.model_validate(tomllib.load(f))
     folder = recordings if recordings is not None else ROOT / "recordings"
+    sender = None
+    last_warning = float("-inf")
+
+    def publish(row):
+        nonlocal last_warning
+        if sender is None:
+            return
+        sample = board_sample(row)
+        sample["device_id"] = sample["sensor"]
+        try:
+            sender.submit(sample, timeout=0)
+        except (OSError, ValueError) as exc:
+            now = monotonic()
+            if now - last_warning >= 5:
+                LOGGER.warning("UDP telemetry sample dropped (%s #%s): %s", row["sensor"], row["seq"], exc)
+                last_warning = now
+
     sessions = {name: Simulator(settings.model_copy(update={
         "sensor": name, "sample_rate_hz": settings.sample_rate_hz if name == settings.sensor else device["default_rate_hz"],
-    }), CsvRecorder(folder)) for name, device in DEVICES.items()}
+    }), CsvRecorder(folder), sample_sink=publish if udp_target is not None else None) for name, device in DEVICES.items()}
     default_sensor = settings.sensor
     files_on_disk = CsvRecorder(folder)
 
@@ -163,6 +189,10 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None)
 
     @asynccontextmanager
     async def lifespan(_app):
+        nonlocal sender
+        if udp_target is not None:
+            sender = TelemetrySender(*udp_target)
+            LOGGER.info("UDP telemetry enabled: %s:%s", *udp_target)
         try:
             yield
         finally:
@@ -171,10 +201,19 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None)
                 try:
                     sim.stop()
                 except OSError:
-                    logging.getLogger(__name__).exception("Could not finalize recording for %s", sim.settings.sensor)
+                    LOGGER.exception("Could not finalize recording for %s", sim.settings.sensor)
                 finally:
                     sim.close_history()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                if sender is not None:
+                    try:
+                        await asyncio.to_thread(sender.close, timeout=3)
+                    except OSError as exc:
+                        LOGGER.warning("Could not drain UDP telemetry: %s", exc)
+                    finally:
+                        sender = None
 
     app = FastAPI(title="Spacecraft Telemetry Monitor", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")

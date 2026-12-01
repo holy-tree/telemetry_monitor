@@ -8,3 +8,9 @@
 | `pack/` | `锂电池/stk_battery_degradation_release_A_20260718/code/portable/src/battery_operation` 中的 SOC、开路电压和限充模型。 |
 
 移植时只改了两处：传感器模型中的框架导入改为包内相对导入；电池模块保持原有相对导入。数值逻辑未修改。更新原始模型后，需要把对应文件重新同步到这里。
+
+## Basilisk 运行桩怎么工作
+
+- `basilisk/architecture/sysModel.py` 提供模型继承需要的 `SysModel`（只初始化 `ModelTag` 和 `moduleID`）。`messaging.py` 提供消息类型占位：读端默认未连接，写端默认丢弃，所以没有外部仿真进程发送输入或接收输出。
+- 实际时钟由 [`Simulator`](../core.py) 驱动。每帧按 `seq / 采样率` 得到内部仿真时间，[`sources.py`](../sources.py) 计算简化工况并直接调用传感器模型的 `Reset`、`UpdateState` 和读数接口。例如陀螺仪根据简化轨道相位计算机动和温度，再取模型偏置叠加噪声；太阳敏感器用内存中的输入、输出替代消息对象。
+- 模型给出读数后，`Simulator` 注入故障并通过 SSE/NDJSON 输出。当前能运行独立部件模型；完整 Basilisk 的动力学、任务调度和消息总线需要另行部署。电池走自身的 SOC、电压和限充模型。
