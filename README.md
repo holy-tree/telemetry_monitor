@@ -28,13 +28,13 @@ Ubuntu 24.04 如未安装 uv，可先执行 `curl -LsSf https://astral.sh/uv/ins
 | `/` | `127.0.0.1:8001` | 生成器、实时监测、检测和评估记录 |
 | `/esa/` | `127.0.0.1:5000` | ESA 评估器、曲线和指标 |
 
-部署文件在 [`deploy/`](deploy/)：`telemetry-monitor.service` 和 `telemetry-monitor.nginx`。监测服务只监听本机 `8001`，ESA 只监听本机 `5000`，由 Nginx 对外提供 `8000`。
+部署文件在 [`deploy/`](deploy/)：`telemetry-monitor.service` 和 `telemetry-monitor.nginx` 。监测服务只监听本机 `8001`，ESA 只监听本机 `5000`，由 Nginx 对外提供 `8000`。
 
 服务器首次部署：
 
 ```bash
 cd ~/apps
-git clone https://github.com/holy-tree/telemetry_monitor.git telemetry_monitor
+git clone /home/bk/apps/telemetry_monitor.git telemetry_monitor
 cd telemetry_monitor
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -64,27 +64,42 @@ curl -fsS http://127.0.0.1:8000/esa/health && echo
 sudo systemctl status telemetry-monitor --no-pager
 ```
 
-浏览器统一访问：
+浏览器访问：
 
 ```text
-http://10.110.34.83:8000/
+http://192.168.9.100:8000/
 ```
 
-评估器入口是 `http://10.110.34.83:8000/esa/`，主页面「查看详情」和 ESA「返回遥测监测」都使用相对路径，不需要写死服务器地址。服务器的局域网地址 `http://192.168.9.100:8000/` 同样可用。
+评估器入口是 `http://192.168.9.100:8000/esa/`。主页面「查看详情」和 ESA「返回遥测监测」都使用相对路径，不需要写死服务器地址。
 
-**本机访问不了 `10.110.34.83` 时**：这是本机 Clash/TUN 把 `10.x` 流量接管了，不是服务器问题。给 Clash 加直连规则 `IP-CIDR,10.110.34.83/32,DIRECT,no-resolve`，或直接使用 `http://192.168.9.100:8000/`。
+`10.110.34.83` 是 SSH 网关地址，只转发了 22、8588、8589、9000 等端口，没有转发 8000，所以网站请使用 `192.168.9.100`。
 
-以后更新代码：先在电脑上提交并推送到 GitHub，再在服务器执行：
+### 提交和更新代码
+
+服务器上的代码从裸仓库 `/home/bk/apps/telemetry_monitor.git` 拉取，不需要梯子。
+
+电脑上提交并推送：
+
+```powershell
+cd D:\Projects\pycharm\telemetry_monitor
+git add -A
+git commit -m "说明这次改了什么"
+git push deploy master
+```
+
+服务器上更新：
 
 ```bash
 cd ~/apps/telemetry_monitor
-git pull --ff-only
+git pull --ff-only /home/bk/apps/telemetry_monitor.git master
 export PATH="$HOME/.local/bin:$PATH"
 uv sync --locked
 sudo systemctl restart telemetry-monitor
 ```
 
-如果 `pyproject.toml` 或 `uv.lock` 有变化，再执行 `uv sync --project basilisk_runtime --locked`。运行数据保存在 `/home/bk/telemetry_runs`，更新和回滚不会删除。Nginx 配置只在修改 `deploy/telemetry-monitor.nginx` 后重新复制并 `sudo nginx -t && sudo systemctl reload nginx`。
+如果 `pyproject.toml` 或 `uv.lock` 有变化，再执行 `uv sync --project basilisk_runtime --locked`。运行数据保存在 `/home/bk/telemetry_runs`，更新和回滚不会删除。
+
+只修改 Nginx 配置时，重新复制 `deploy/telemetry-monitor.nginx`，然后执行 `sudo nginx -t && sudo systemctl reload nginx`。
 
 ## 目录结构
 
@@ -182,7 +197,57 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 
 ## 检测报告与自动评估
 
-外部检测器持续接收遥测，完成一个区间后向**主服务** `POST /api/detection/reports` 提交 JSON。窗口是检测器已经处理完的整段时间，并非告警的起止时间。即使没有告警也提交 `predictions: []`，才能评漏报。将示例中的会话、时间和样本数换为本轮实际值：
+### 替换检测算法
+
+推荐把检测器做成独立进程，不动主程序。它只需要做两件事：
+
+1. 接收 UDP v1 遥测，读取 `samples` 里的 `sensor`、`session_id`、`seq`、`t_s`、`values`、`context`。
+2. 每处理完一个时间窗口，向主服务提交报告。
+
+启动仿真时用外部检测器模式：
+
+```bash
+uv run python run_system.py --external-detector --udp-host 127.0.0.1 --udp-port 18001
+```
+
+检测器在另一台机器时，`--udp-host` 填那台机器的 IP，并加 `--host 0.0.0.0` 让报告接口可被远端访问。检测器提交报告的目标地址：
+
+```text
+POST http://192.168.9.100:8000/api/detection/reports
+```
+
+最小 Python 接入示例：
+
+```python
+import json
+import socket
+from urllib.request import Request, urlopen
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("0.0.0.0", 18001))
+
+API = "http://127.0.0.1:8000/api/detection/reports"  # 远端检测器改成 http://192.168.9.100:8000/api/detection/reports
+
+def send_report(report):
+    body = json.dumps(report).encode()
+    request = Request(API, data=body, headers={"Content-Type": "application/json"})
+    print(urlopen(request).read().decode())
+
+while True:
+    packet = json.loads(sock.recv(65535))
+    for sample in packet["samples"]:
+        # 在这里调用你的检测算法，按窗口累积结果
+        pass
+    # 窗口结束时调用 send_report(...)
+```
+
+部署在服务器时，在 `deploy/telemetry-monitor.service` 的启动参数里加 `--external-detector --udp-host 127.0.0.1 --udp-port 18001`，重新复制并重启服务。
+
+`a1/detector.py` 只是 A1 的文件模式示例，不是这里必须使用的接口。
+
+### 报告格式
+
+检测器完成一个区间后向**主服务** `POST /api/detection/reports` 提交 JSON。窗口是检测器已经处理完的整段时间，并非告警的起止时间。即使没有告警也提交 `predictions: []`，才能评漏报。将示例中的会话、时间和样本数换为本轮实际值：
 
 ```json
 {
@@ -202,7 +267,7 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 - 在 **评估记录 → 清理记录** 可以清理所有设备的全部评估记录，或按报告开始时间选择范围（本地时间，包含开始、不包含结束）。对应的 ESA 结果归档也会删除；原始遥测和录制文件保留。运行中的设备仍会生成新报告。
 - 主监测页和 ESA 仿真结果页都按浏览器本地时区显示时间；例如在北京时间环境下，UTC `08:44` 会显示为 `16:44`。接口和归档仍使用绝对时间（Unix 秒或 UTC）。ESA Mission 页面沿用 UTC。
 - 原始样本、会话、报告和失败记录在 `runs/telemetry.sqlite3`；每次成功评分的窗口、曲线、请求、注入记录及结果保存在 `runs/results/`。主服务与 ESA 使用同一结果目录。`--run-dir` 可为不同运行环境指定不同目录；本地归档默认持续保存，请按实验周期管理磁盘空间。
-- 本地开发默认打开两个端口；服务器用上文 Nginx 部署时统一从 `8000` 访问，ESA 在 `/esa/` 下。`--esa-view-url`、`--monitor-view-url` 可指定详情和返回链接；部署文件使用相对路径 `/esa` 和 `/`，所以在 `10.110.34.83` 或局域网地址访问都能正确跳转。独立运行 ESA 时支持 `TELEMETRY_RESULTS_DIR`、`TELEMETRY_MONITOR_URL` 环境变量。
+- 本地开发默认打开两个端口；服务器用上文 Nginx 部署时统一从 `8000` 访问，ESA 在 `/esa/` 下。`--esa-view-url`、`--monitor-view-url` 可指定详情和返回链接；部署文件使用相对路径 `/esa` 和 `/`，所以服务器地址变化时跳转仍然正确。独立运行 ESA 时支持 `TELEMETRY_RESULTS_DIR`、`TELEMETRY_MONITOR_URL` 环境变量。
 
 ### 可复现的陀螺仪短实验
 
