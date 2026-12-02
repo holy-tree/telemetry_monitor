@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import Sequence
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import asdict
+from functools import partial
+from hashlib import sha256
 from itertools import islice
 import json
 import logging
@@ -11,19 +13,23 @@ from pathlib import Path
 from time import monotonic
 import tomllib
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from sender_sdk import TelemetrySender
 
+from .basilisk_source import BasiliskGyroscope
 from .core import FaultRequest, SensorName, Settings, Simulator
 from .devices import DEVICES
+from .experiments import DetectionReport, EvaluationCleanup, Experiments, LocalDetectorWindow, ReportCleared, ReportConflict
 from .recorder import CsvRecorder
 
 ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / "static"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -153,7 +159,8 @@ async def board_telemetry(sims: Sequence[Simulator], limit: int | None):
 
 
 def create_app(settings: Settings | None = None, recordings: Path | None = None, *,
-               udp_target: tuple[str, int] | None = None):
+               udp_target: tuple[str, int] | None = None, basilisk_python: Path | None = None,
+               experiments: Experiments | None = None):
     if settings is None:
         with (ROOT / "config.toml").open("rb") as f:
             settings = Settings.model_validate(tomllib.load(f))
@@ -163,6 +170,8 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
 
     def publish(row):
         nonlocal last_warning
+        if experiments:
+            experiments.append(row)
         if sender is None:
             return
         sample = board_sample(row)
@@ -175,9 +184,14 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
                 LOGGER.warning("UDP telemetry sample dropped (%s #%s): %s", row["sensor"], row["seq"], exc)
                 last_warning = now
 
+    gyro_factory = partial(BasiliskGyroscope, python=basilisk_python) if basilisk_python else None
+    if gyro_factory:
+        gyro_factory.backend = BasiliskGyroscope.backend
     sessions = {name: Simulator(settings.model_copy(update={
         "sensor": name, "sample_rate_hz": settings.sample_rate_hz if name == settings.sensor else device["default_rate_hz"],
-    }), CsvRecorder(folder), sample_sink=publish if udp_target is not None else None) for name, device in DEVICES.items()}
+    }), CsvRecorder(folder), source_factory=gyro_factory if name == "gyroscope" else None,
+        sample_sink=publish if udp_target is not None or experiments else None,
+        run_closed=experiments.end if experiments else None) for name, device in DEVICES.items()}
     default_sensor = settings.sensor
     files_on_disk = CsvRecorder(folder)
 
@@ -190,10 +204,14 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
     @asynccontextmanager
     async def lifespan(_app):
         nonlocal sender
+        evaluation_worker = None
         if udp_target is not None:
             sender = TelemetrySender(*udp_target)
             LOGGER.info("UDP telemetry enabled: %s:%s", *udp_target)
         try:
+            if experiments:
+                experiments.open()
+                evaluation_worker = asyncio.create_task(experiments.loop())
             yield
         finally:
             tasks = [sim.task for sim in sessions.values() if sim.task is not None]
@@ -207,6 +225,10 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
             try:
                 await asyncio.gather(*tasks, return_exceptions=True)
             finally:
+                if evaluation_worker:
+                    evaluation_worker.cancel()
+                    await asyncio.gather(evaluation_worker, return_exceptions=True)
+                    experiments.close()
                 if sender is not None:
                     try:
                         await asyncio.to_thread(sender.close, timeout=3)
@@ -216,7 +238,7 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
                         sender = None
 
     app = FastAPI(title="Spacecraft Telemetry Monitor", lifespan=lifespan)
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     def perform(operation, *args):
         try:
@@ -224,11 +246,29 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(500, f"文件操作失败：{exc.strerror or type(exc).__name__}") from exc
+            raise HTTPException(500, exc.strerror or str(exc) or type(exc).__name__) from exc
+
+    def start_session(sim, config, experiment_id=None):
+        perform(sim.start, config)
+        if experiments:
+            try:
+                experiments.register(sim, experiment_id or uuid4().hex)
+            except Exception:
+                sim.stop()
+                raise
+
+    def require_experiments():
+        if not experiments:
+            raise HTTPException(503, "仿真评估服务未启用")
+        return experiments
 
     @app.get("/", include_in_schema=False)
-    async def index():
-        return FileResponse(ROOT / "static" / "index.html")
+    def index():
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        for name in ("style.css", "chart.js", "dashboard.js"):
+            version = sha256((STATIC / name).read_bytes()).hexdigest()[:16]
+            html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={version}"')
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/state")
     async def state(sensor: SensorName | None = None):
@@ -255,7 +295,7 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
             if "sample_rate_hz" not in config.model_fields_set:
                 updates["sample_rate_hz"] = DEVICES[sim.settings.sensor]["default_rate_hz"]
             config = config.model_copy(update=updates)
-        perform(sim.start, config if config is not None else sim.settings)
+        start_session(sim, config if config is not None else sim.settings)
         if sensor is None:
             default_sensor = sim.settings.sensor
         return sim.snapshot()
@@ -263,12 +303,71 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
     @app.post("/api/run/all")
     async def start_all():
         """Start idle/stopped devices and resume paused devices without restarting active runs."""
+        experiment_id = uuid4().hex
         for sim in sessions.values():
             if sim.status == "paused":
                 perform(sim.resume)
             elif sim.status in ("idle", "stopped"):
-                perform(sim.start, sim.settings)
+                start_session(sim, sim.settings, experiment_id)
         return {name: {"status": sim.status, "session_id": sim.run_id} for name, sim in sessions.items()}
+
+    @app.post("/api/run/restart-all")
+    async def restart_all():
+        errors = {}
+        experiment_id = uuid4().hex
+        for name, sim in sessions.items():
+            try:
+                start_session(sim, sim.settings, experiment_id)
+            except HTTPException as exc:
+                errors[name] = exc.detail
+        return {"devices": {name: sim.snapshot() for name, sim in sessions.items()}, "errors": errors}
+
+    @app.post("/api/detection/reports", status_code=202)
+    async def submit_report(report: DetectionReport):
+        store = require_experiments()
+        try:
+            return store.submit(report)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+        except ReportConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ReportCleared as exc:
+            raise HTTPException(410, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/evaluations")
+    async def evaluations(sensor: SensorName | None = None):
+        local = bool(experiments and experiments.local_detector)
+        return {"enabled": experiments is not None, "local_detector": local,
+                "report_seconds": experiments.report_seconds if local else None,
+                "records": experiments.list(sensor) if experiments else []}
+
+    @app.post("/api/evaluations/window")
+    async def set_evaluation_window(config: LocalDetectorWindow):
+        store = require_experiments()
+        if not store.local_detector:
+            raise HTTPException(409, "窗口由外部检测器提交的报告决定")
+        store.report_seconds = config.report_seconds
+        return config
+
+    @app.post("/api/evaluations/clear")
+    async def clear_evaluations(config: EvaluationCleanup):
+        return await require_experiments().clear(config)
+
+    @app.get("/api/evaluations/{evaluation_id}")
+    async def evaluation(evaluation_id: str):
+        try:
+            return require_experiments().summary(evaluation_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+
+    @app.post("/api/evaluations/{evaluation_id}/retry")
+    async def retry_evaluation(evaluation_id: str):
+        try:
+            return require_experiments().retry(evaluation_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
 
     @app.post("/api/run/{action}")
     async def control(action: Literal["pause", "resume", "stop"], sensor: SensorName | None = None):

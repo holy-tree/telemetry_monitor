@@ -5,15 +5,17 @@ requires-python = ">=3.13"
 dependencies = [
     "einops",
     "fastapi",
+    "flask>=3.1,<4",
     "hmmlearn",
     "joblib",
     "matplotlib",
-    "numpy",
-    "pandas",
+    "numpy>=2.1,<3",
+    "pandas>=2.2,<4",
+    "portion>=2.4,<3",
     "pydantic>=2",
     "python-docx",
     "pywavelets",
-    "pyyaml",
+    "pyyaml>=6,<7",
     "scikit-learn",
     "scipy",
     "statsmodels",
@@ -21,6 +23,13 @@ dependencies = [
     "tqdm",
     "uvicorn",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+testpaths = ["telemetry_monitor/tests", "ESA_evaluate/tests"]
+pythonpath = [".", "ESA_evaluate"]
 
 [tool.uv]
 package = false

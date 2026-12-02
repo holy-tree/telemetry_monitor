@@ -1,0 +1,33 @@
+{
+  "description": "Predictions constructed from local ESA labels for pipeline testing, not model performance. Record numbers exclude the CSV header.",
+  "category_mode": "all",
+  "expected_records": 10,
+  "expected_matched_predictions": 8,
+  "expected_false_positive_intervals": 2,
+  "missions": {
+    "Mission1": {
+      "file": "PIPELINE-CHECK-Mission1.csv",
+      "version": "local-filtered-2007-v2",
+      "start": "2007-01-01T00:00:00Z",
+      "end": "2013-12-31T23:59:59.937000Z",
+      "channels": ["channel_14", "channel_21", "channel_37", "channel_74", "channel_75"],
+      "expected_event_ids_by_record": [["id_117"], ["id_189"], ["id_117"], ["id_115"], ["id_116"], ["id_26"], ["id_116"], ["id_26"], [], []]
+    },
+    "Mission2": {
+      "file": "PIPELINE-CHECK-Mission2.csv",
+      "version": "local-unversioned",
+      "start": "2000-01-01T00:00:16.284000Z",
+      "end": "2003-06-30T23:59:52.416000Z",
+      "channels": ["channel_16", "channel_19", "channel_70", "channel_71", "channel_75", "channel_76", "channel_77", "channel_81"],
+      "expected_event_ids_by_record": [["id_34"], ["id_548"], ["id_630"], ["id_636"], ["id_636"], ["id_636"], ["id_636"], ["id_636"], [], []]
+    },
+    "Mission3": {
+      "file": "PIPELINE-CHECK-Mission3.csv",
+      "version": "local-unversioned",
+      "start": "2000-01-01T00:00:00Z",
+      "end": "2004-01-01T00:00:00Z",
+      "channels": ["channel_14", "channel_25", "channel_27", "channel_38", "channel_43", "channel_44", "channel_45"],
+      "expected_event_ids_by_record": [["id_1"], ["id_1"], ["id_1"], ["id_2"], ["id_3"], ["id_4", "id_10"], ["id_424"], ["id_415"], [], []]
+    }
+  }
+}

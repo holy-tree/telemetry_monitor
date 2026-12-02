@@ -14,14 +14,15 @@
     <div><p class="eyebrow">模拟遥测工作台</p><h1>航天器实时监测</h1></div>
     <div class="actions run-actions" aria-label="仿真运行控制">
       <span id="connection" class="badge" role="status">连接中</span>
-      <button id="start" class="primary" type="submit" form="settings">开始新运行</button>
-      <button id="pause" type="button" disabled>暂停</button>
-      <button id="stop" type="button" disabled>停止</button>
+      <button id="start-all" class="primary" type="button" disabled>全部开始新运行</button>
     </div>
   </header>
 
-  <div id="device-tabs" class="device-tabs" role="tablist" aria-label="监测设备"></div>
-  <div id="device-panel" role="tabpanel" tabindex="0">
+  <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  <label class="device-picker" for="device-picker">选择设备
+    <select id="device-picker" disabled><option value="">正在加载设备…</option></select>
+  </label>
+  <div id="device-panel">
 
   <section class="card plot-card" aria-labelledby="plot-title">
     <div class="card-head">
@@ -44,6 +45,12 @@
     <div class="foot"><span id="range-label">实时跟随</span><span id="detector">示例检测器：等待数据</span></div>
     <p id="device-status" class="plot-hint" hidden></p>
     <p id="plot-hint" class="plot-hint">按住拖动平移 · 滚轮缩放 · 悬停查看采样点</p>
+    <div class="actions device-actions" aria-label="当前设备控制">
+      <strong id="device-control-label">当前设备</strong>
+      <button id="start" class="primary" type="submit" form="settings" disabled>开始</button>
+      <button id="pause" type="button" disabled>暂停</button>
+      <button id="stop" type="button" disabled>停止</button>
+    </div>
   </section>
 
   <div class="panels">
@@ -93,8 +100,45 @@
       </div>
     </section>
   </div>
-  <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  <section class="card evaluation-card" aria-labelledby="evaluation-title">
+    <div class="card-head">
+      <h2 id="evaluation-title">当前设备 · 评估记录</h2>
+      <button id="open-evaluation-cleanup" class="danger" type="button" disabled>清理记录</button>
+    </div>
+    <p id="evaluation-status" class="plot-hint" role="status">等待评估状态…</p>
+    <p id="evaluation-cleanup-status" class="plot-hint" role="status" hidden></p>
+    <form id="evaluation-window-form" class="actions evaluation-window" hidden>
+      <label for="evaluation-window">本地检测窗口（秒）</label>
+      <input id="evaluation-window" type="number" min="1" max="120" step="1" required>
+      <button id="apply-evaluation-window" type="submit">应用</button>
+      <span class="plot-hint">对所有设备生效，从尚未生成报告的数据开始。</span>
+    </form>
+    <div class="evaluation-table"><table>
+      <thead><tr><th>报告窗口（本地时间）</th><th>告警</th><th>状态 / 评分</th><th>操作</th></tr></thead>
+      <tbody id="evaluations"></tbody>
+    </table></div>
+  </section>
   </div>
 </main>
+<dialog id="evaluation-cleanup" class="card evaluation-cleanup" aria-labelledby="evaluation-cleanup-title">
+  <form id="evaluation-cleanup-form" class="stack">
+    <h2 id="evaluation-cleanup-title">清理评估记录</h2>
+    <p>适用于所有设备。评估记录及对应的 ESA 结果会被删除。</p>
+    <label>清理范围 <select id="evaluation-cleanup-scope"><option value="range">按时间清理</option><option value="all">清理全部记录</option></select></label>
+    <fieldset id="evaluation-cleanup-range">
+      <legend>报告开始时间（本地时间）</legend>
+      <div class="fields">
+        <label>从<input id="evaluation-cleanup-start" type="datetime-local" step="1" required></label>
+        <label>到<input id="evaluation-cleanup-end" type="datetime-local" step="1" required></label>
+      </div>
+      <p class="plot-hint">包含起始时间，不包含结束时间。</p>
+    </fieldset>
+    <p id="evaluation-cleanup-error" class="notice error" role="alert" hidden></p>
+    <div class="actions">
+      <button id="cancel-evaluation-cleanup" type="button">取消</button>
+      <button id="confirm-evaluation-cleanup" class="danger" type="submit">确认清理</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

@@ -1,0 +1,96 @@
+"""Adapt saved simulation results to the ESA curve workbench."""
+
+import json
+import re
+from pathlib import Path
+
+from flask import Blueprint, abort, current_app, redirect, send_file, url_for
+import numpy as np
+
+from datasets import DataError, iso
+from evaluation_api import interval, unix_timestamp
+from telemetry import numeric_reference
+
+simulations = Blueprint("simulations", __name__, url_prefix="/simulation-results")
+EVALUATION_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def result_path(evaluation_id):
+    if not EVALUATION_ID.fullmatch(evaluation_id):
+        abort(404)
+    path = Path(current_app.config["SIMULATION_RESULTS_DIR"]) / f"{evaluation_id}.json"
+    if not path.is_file():
+        abort(404)
+    return path
+
+
+def load_result(evaluation_id):
+    try:
+        return json.loads(result_path(evaluation_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DataError("无法读取已保存的仿真结果") from exc
+
+
+def simulation_window(saved):
+    exact = interval(saved["request"]["window"], "window")
+    return (exact[0].floor("ms"), exact[1].ceil("ms")), exact
+
+
+def chart_dataset(evaluation_id, saved):
+    request = saved["request"]
+    domain, exact = simulation_window(saved)
+    units = {row["id"]: row["unit"] for row in request["channels"]}
+    labels = [dict(id=row["event_id"], category=row["category"], channel=row["channel"],
+                   start=unix_timestamp(row["start_s"], "start_s"), end=unix_timestamp(row["end_s"], "end_s"))
+              for row in request["truth"]]
+    predictions = [dict(channel=row["channel"], start=iso(unix_timestamp(row["start_s"], "start_s")),
+                        end=iso(unix_timestamp(row["end_s"], "end_s"))) for row in request["predictions"]]
+    config = dict(mission_id=evaluation_id, version=request["schema_version"], source="simulation",
+                  channel_units=units)
+    return dict(config=config, channels=list(units), window=domain, evaluation_window=exact,
+                labels=labels, half_open=True), predictions
+
+
+class SimulationTelemetry:
+    def __init__(self, rows):
+        self.rows = sorted(rows, key=lambda row: row["t_s"])
+        self.times = np.array([unix_timestamp(row["t_s"], "t_s").value for row in self.rows], dtype=np.int64)
+        self.cadence_ns = int(np.median(np.diff(self.times))) if len(self.times) > 1 else 1_000_000_000
+
+    def series(self, dataset, channel):
+        values = np.array([row["values"].get(channel) for row in self.rows], dtype=float)
+        return dict(times=self.times, values=values, kind="numeric", categories=[],
+                    gap_ns=max(1_000_000_000, self.cadence_ns * 10), reference=numeric_reference(values))
+
+
+@simulations.get("")
+def catalogue():
+    folder = Path(current_app.config["SIMULATION_RESULTS_DIR"])
+    archives = []
+    for path in folder.glob("*.json"):
+        if EVALUATION_ID.fullmatch(path.stem):
+            try:
+                archives.append((path.stat().st_mtime_ns, path))
+            except OSError:
+                continue
+    records = []
+    for _, path in sorted(archives, reverse=True)[:20]:
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            _, (start, end) = simulation_window(saved)
+            records.append(dict(id=path.stem, sensor=saved["sensor"], report_id=saved["manifest"]["episode_id"],
+                                start=iso(start), end=iso(end)))
+        except (DataError, OSError, TypeError, ValueError, KeyError):
+            continue
+    return {"records": records}
+
+
+@simulations.get("/<evaluation_id>")
+def detail(evaluation_id):
+    result_path(evaluation_id)
+    return redirect(url_for("index", evaluation_id=evaluation_id, _anchor="curves"))
+
+
+@simulations.get("/<evaluation_id>/data")
+def data(evaluation_id):
+    return send_file(result_path(evaluation_id), mimetype="application/json")

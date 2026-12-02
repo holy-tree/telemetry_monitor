@@ -1,62 +1,51 @@
 # 航天器遥测仿真与实时监测
 
-自包含的遥测仿真项目：持续生成六类设备的模拟数据，注入故障，在网页实时查看曲线，并可按需录制或推送到板卡。仿真模型已内置，不依赖仓库外的其他目录。
-
-仓库根目录放项目级文件（README、`.gitignore`、`pyproject.toml`、`uv.lock` 等）和 Python 包 `telemetry_monitor/`。
+在同一个监测工作台启动六类设备、查看实时曲线和评估记录。陀螺仪可由官方 Basilisk 推进航天器状态；其他设备使用现有内置模型。检测报告到达后自动调用 ESA 评分，从工作台点击 **查看详情** 就能打开该时段的遥测、真值、预测和评分。
 
 ## 快速开始
 
-需要 Python 3.13 和 [uv](https://docs.astral.sh/uv/)。在仓库根目录执行：
+需要 Python 3.13 和 [uv](https://docs.astral.sh/uv/)，当前项目运行环境为 Windows x64。首次在仓库根目录执行：
 
 ```powershell
-uv sync --locked
-uv run -m telemetry_monitor
+uv sync
+uv sync --project basilisk_runtime --locked
+uv run python run_system.py
 ```
 
-打开 <http://127.0.0.1:8000>。如端口被占用，用 `uv run -m telemetry_monitor --port 8001`。浏览器端无需额外依赖。
+监测后台和 ESA 共用根目录 `.venv`，依赖统一在根目录 `pyproject.toml` 声明。Basilisk 工作进程使用 `basilisk_runtime/` 的独立环境。
+
+打开主工作台 <http://127.0.0.1:8000>，点 **全部开始新运行** 或启动单台设备。`run_system.py` 同时启动监测服务和仓库内的 ESA（默认端口 `5000`），启用官方 Basilisk 陀螺仪及本地验证检测器。检测器默认每累计 60 秒遥测提交一份报告，停止时也会提交剩余样本。在 **评估记录 → 本地检测窗口（秒）** 可输入 1–120 后点击 **应用**，从尚未生成报告的数据开始对所有设备生效；重启后使用启动参数 `--report-seconds` 的值（默认 60）。外部检测模式使用检测器报告给出的窗口。
+
+端口可用 `--port` 和 `--esa-port` 更改。仅使用原监测功能时可运行 `uv run -m telemetry_monitor`。
 
 ## 目录结构
 
 ```text
-telemetry_monitor/                  # 仓库根目录
-├── README.md                       # 本文档
-├── .gitignore
-├── pyproject.toml / uv.lock        # 运行环境
-├── .venv/                          # uv 创建的虚拟环境（不提交）
-├── sender_sdk/                     # 独立 UDP 遥测发送 SDK
-└── telemetry_monitor/              # Python 包
-    ├── __main__.py                 # 启动入口
-    ├── server.py                   # HTTP / SSE / NDJSON 接口
-    ├── core.py                     # 采样时钟、故障注入、会话状态
-    ├── sources.py                  # 传感器数据源
-    ├── battery.py                  # 电池数据源
-    ├── devices.py                  # 设备、通道、故障规则注册表
-    ├── recorder.py                 # CSV 录制
-    ├── history.py                  # 运行时历史缓存
-    ├── config.toml                 # 默认配置
-    ├── BOARD_API.md                # 旧版 HTTP 板卡接口文档
-    ├── model/                      # 内置仿真模型
-    │   ├── basilisk/               # 独立运行所需的框架桩
-    │   ├── gyro.py                 # 陀螺仪
-    │   ├── accelerometer.py        # 加速度计
-    │   ├── magnetometer.py         # 磁力计
-    │   ├── star_tracker.py         # 星敏感器
-    │   ├── sun_sensor.py           # 太阳敏感器
-    │   ├── sensor_noise.py         # 传感器噪声
-    │   └── pack/                   # 电池 SOC、电压与限充模型
-    ├── static/                     # 网页面板
-    └── tests/                      # 自动化测试
+telemetry_monitor/               # 仓库根目录
+├── run_system.py                # 同时启动主工作台与 ESA
+├── run_episode.py               # 在运行中的工作台复跑固定短实验
+├── pyproject.toml               # 监测后台与 ESA 的共用依赖、测试配置
+├── basilisk_runtime/            # 官方 bsk 2.12.2 的独立环境与工作进程
+├── ESA_evaluate/                # ESA 评分接口、Mission 页面和仿真评估详情
+├── sender_sdk/                  # UDP 遥测发送 SDK
+├── a1/                          # 文件模式的 A1 自检脚本
+├── telemetry_monitor/           # 仿真后端、检测报告处理和主工作台
+│   ├── config.toml              # 设备默认设置
+│   ├── model/                   # 其他设备的内置模型
+│   ├── static/                  # 监测网页
+│   └── tests/
+└── runs/                        # 自动生成：会话、遥测、报告与评分结果
 ```
 
 ## 使用
 
-1. 在顶部设备标签栏选设备，设置采样率和自动注入模式，再点 **开始新运行**。同法可启动其他设备，它们各自采样、暂停和录制；切换标签只切换视图。对某个设备开始新运行，只会重置该设备并结清它上一轮的录制。固定频率模式按设定间隔触发；最大间隔模式随机挑选间隔，首个事件也受上限约束。两种模式都随机选择当前设备支持的故障。间隔以绝对时间 `t_s` 计时，暂停不计入。
-2. 手动故障菜单会随正在运行的设备更换。指令作用于下一条未推送样本；尖峰只占一条样本，其他故障按设定持续时间结束。
+1. 顶部 **全部开始新运行** 为六类设备各开一个新会话。每台设备使用自己的最近已应用设置；修改还没生效的表单不会覆盖其他设备。曲线上方用 **选择设备** 下拉框切换视图，选项会显示设备运行状态。
+2. 曲线下方的 **开始／继续、暂停、停止** 只作用于当前设备。开始应用该设备的设置；暂停后继续沿用同一会话，停止后可回看该轮曲线。自动注入按模拟时间计时，暂停不计入。手动注入从下一帧生效。
 3. 曲线默认以 **60 秒**固定宽度跟随最新数据。按住绘图区拖动可同时平移时间和幅值坐标，松手保留视图，后端继续采样。滑块向左可回看本次运行的任意时段，拖回最右端或点 **回到实时** 恢复跟随。滚轮按同一相对倍率缩放横纵轴（时间窗口 1–300 秒）：实时跟随时固定最新端，回看时以鼠标位置为锚点。点击 **重置缩放** 恢复设置中的时间窗口和 Y 轴自动量程。
 4. 点击图例中的通道名称可隐藏或恢复对应曲线。各标签保留自己的曲线选择和视图。悬停可查看通道、数值、单位、时间和样本序号。多单位图共享横轴，每个子图有独立纵轴。异常区间**只加粗并标红受影响的曲线**；星敏缺测留空，曲线断开。右下角是独立的示例残差检测结果。
-5. 回看使用当前设备的临时历史；该设备新建运行或服务重启时会清除。默认是**选择性录制**：启动设备后，点击 **开始录制** 才保存；也可以选择**全程录制**，从新运行开始就保存。导出区列出当前设备的已完成录制，文件保存在 `telemetry_monitor/recordings/`，以 `设备类型-年月日_时分秒.csv` 命名。
+5. 录制按钮控制供人下载的 CSV，文件保存在 `telemetry_monitor/recordings/`。启用自动评估后，评分所需的样本和真值会独立归档，不需要点录制。新会话替换实时回看缓存，已生成的评估记录仍可打开。
 
-默认项在 `telemetry_monitor/config.toml`。相同种子、配置和手动注入采样位置可重现读数和故障计划。
+默认项在 `telemetry_monitor/config.toml`。启动 `run_system.py` 后，陀螺仪从真实 Basilisk `Spacecraft` 状态消息读取机体角速度，再叠加带种子的读数噪声和指定故障；其他五类设备在曲线标题处标记为内置模型。相同配置和种子复跑时应比较读数和值所对应的样本序号，而不是两次启动的绝对时间戳。
 
 | 设备 | 读数 | 可注入故障 |
 | --- | --- | --- |
@@ -73,16 +62,16 @@ telemetry_monitor/                  # 仓库根目录
 
 ## 对外发送遥测（UDP）
 
-板卡或检测 Agent 的实时遥测统一使用 [sender_sdk UDP v1](sender_sdk/README.md)。在仿真电脑的仓库根目录运行，目标 IP 和端口按接收端配置填写：
+板卡或检测 Agent 的实时遥测使用 [sender_sdk UDP v1](sender_sdk/README.md)。目标 IP 和端口按接收端配置填写：
 
 ```powershell
-uv run -m telemetry_monitor --udp-host 192.168.5.8 --udp-port 18001
+uv run python run_system.py --udp-host 192.168.5.8 --udp-port 18001 --external-detector --host 0.0.0.0
 ```
 
-在网页点击 **开始新运行** 即可发送对应设备的样本；也可用下面的本地控制请求启动六类设备：
+`--external-detector` 关闭本地验证检测器，等待外部检测器提交报告。远端通过仿真电脑的局域网 IP 访问报告接口；`--host 0.0.0.0` 会同时监听主工作台和控制接口，供实验网联调使用。在网页开始运行即可发包；全局新开会话的 HTTP 命令为：
 
 ```powershell
-curl.exe -fsS -X POST 'http://127.0.0.1:8000/api/run/all'
+curl.exe -fsS -X POST 'http://127.0.0.1:8000/api/run/restart-all'
 ```
 
 - 每条新样本直接入 SDK 队列，默认按 20 毫秒合包，每个 UDP 数据报最多 1200 字节。发送实时数据无需建立 SSH 隧道。
@@ -102,9 +91,40 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 - `?labels=false` 只传读数，适合在线检测；`?history=true` 首次连接会先发送最近 5 分钟缓存。支持 `Last-Event-ID`（`run_id:seq`）补收；缓存过期会收到 `gap`，新一轮仿真会收到 `reset`。更早的样本可用 `GET /api/history?run_id=…&start_s=…&end_s=…` 分段回取（`start_s`/`end_s` 为绝对 Unix 时间，每次最多 420 秒）。
 - 无需网页也可以 `POST /api/run?sensor=accelerometer` 开始，用 `POST /api/faults?sensor=accelerometer` 手动注入。`GET /api/sessions` 查看所有设备的运行和录制状态。请求格式见 <http://127.0.0.1:8000/docs>。
 
-## 接入评测
+## 检测报告与自动评估
 
-仿真实验可用 [A1 样例](a1/README.md) 提交到 `ESA_evaluate` 的 `POST /api/v1/evaluate`。统一使用 Unix 秒、原始通道名与单位；独立保存实际生效真值、注入计划和检测预测。Basilisk 独立运行方式见[内置模型说明](telemetry_monitor/model/README.md#basilisk-运行桩怎么工作)。
+外部检测器持续接收遥测，完成一个区间后向**主服务** `POST /api/detection/reports` 提交 JSON。窗口是检测器已经处理完的整段时间，并非告警的起止时间。即使没有告警也提交 `predictions: []`，才能评漏报。将示例中的会话、时间和样本数换为本轮实际值：
+
+```json
+{
+  "session_id": "4bb83aed6de9475cab0824c9637396b3",
+  "report_id": "window-001",
+  "start_s": 1764157800,
+  "end_s": 1764157860,
+  "received_samples": 600,
+  "detector_version": "detector-0.1",
+  "predictions": [{"channel": "gyroscope_x", "start_s": 1764157820, "end_s": 1764157825}]
+}
+```
+
+- `session_id` 取 UDP 样本中的会话 ID，一条报告只对应一个设备会话。`report_id` 在该会话内唯一；内容相同的重传返回同一个评估 ID，内容不同则返回冲突。`received_samples` 和 `detector_version` 可选，建议报告窗口内实际收到的去重帧数，便于发现 UDP 缺帧。时间为 Unix 秒，窗口与区间采用 `[start_s, end_s)`。
+- 主服务截取该窗口的实际生效真值和遥测，在后台调用 [ESA `POST /api/v1/evaluate`](ESA_evaluate/EVALUATION_API.md)。数据还在生成时显示「等待数据」，到期不齐显示「数据不完整」，评分失败可在主页面用同一记录重试。预测、真值使用 `gyroscope_x` 这类设备通道 ID。
+- 从主网页 **评估记录 → 查看详情** 打开 ESA **曲线分析**（`/?evaluation_id=<评估 ID>#curves`）。这里可切换通道、缩放曲线、定位真值和预测区间，并通过 **指标结果** 查看逐通道明细。直接打开 `/#curves` 会加载最近一份仿真评估；页面上的记录下拉框按传感器分组。ESA Mission 的手动上传入口仍在 ESA 首页。
+- 在 **评估记录 → 清理记录** 可以清理所有设备的全部评估记录，或按报告开始时间选择范围（本地时间，包含开始、不包含结束）。对应的 ESA 结果归档也会删除；原始遥测和录制文件保留。运行中的设备仍会生成新报告。
+- 主监测页和 ESA 仿真结果页都按浏览器本地时区显示时间；例如在北京时间环境下，UTC `08:44` 会显示为 `16:44`。接口和归档仍使用绝对时间（Unix 秒或 UTC）。ESA Mission 页面沿用 UTC。
+- 原始样本、会话、报告和失败记录在 `runs/telemetry.sqlite3`；每次成功评分的窗口、曲线、请求、注入记录及结果保存在 `runs/results/`。主服务与 ESA 使用同一结果目录。`--run-dir` 可为不同运行环境指定不同目录；本地归档默认持续保存，请按实验周期管理磁盘空间。
+- 默认两个网页在同一台电脑上打开。如通过局域网或反向代理访问，`--esa-view-url`、`--monitor-view-url` 可指定浏览器可达的详情和返回链接。独立运行 ESA 时支持 `TELEMETRY_RESULTS_DIR`、`TELEMETRY_MONITOR_URL` 环境变量。
+
+### 可复现的陀螺仪短实验
+
+启动完整系统后，在另一个终端运行以下命令。两组各生成 12 秒、10 Hz、种子 42 的陀螺仪样本；故障组在第 5 秒开始注入 X 轴 `0.02 rad/s` 偏置，持续 5 秒。到时自动停止，命令返回评估记录和 ESA 详情链接。
+
+```powershell
+uv run python run_episode.py normal
+uv run python run_episode.py fault
+```
+
+也可使用 `POST /api/run?sensor=gyroscope` 的 `episode_seconds`、`seed` 和 `fault_plan`（每条指定 `start_seq` 等），复跑其他配置。旧 A1 文件模式可用 `uv run python -B a1/run_a1.py` 复跑。
 
 ## 扩展
 
@@ -115,5 +135,5 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 在仓库根目录执行：
 
 ```powershell
-uv run python -B -m unittest discover -s telemetry_monitor/tests -v
+uv run python -B -m pytest -q
 ```

@@ -1,0 +1,3 @@
+{% macro display_time(utc, local=false) -%}
+  {% if local %}<time data-local-time datetime="{{ utc }}" title="{{ utc }}">{{ utc }}</time>{% else %}{{ utc }}{% endif %}
+{%- endmacro %}

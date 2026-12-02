@@ -9,6 +9,7 @@ dist/
 .venv/
 venv/
 uv.lock
+!/basilisk_runtime/uv.lock
 
 # Tool caches
 .pytest_cache/
@@ -20,6 +21,8 @@ htmlcov/
 # Runtime output
 recordings/
 a1/out/
+/runs/
+/ESA_evaluate/submission_data/
 
 # Editor / OS
 .idea/

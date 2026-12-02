@@ -10,13 +10,25 @@ import time
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .devices import DEVICES, SOURCES, device_channels
 from .history import RunHistory
 
 HISTORY_S = 300
 SensorName = Literal["gyroscope", "accelerometer", "magnetometer", "star_tracker", "sun_sensor", "battery"]
+
+
+class FaultRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    kind: str = "spike"
+    axis: str = "x"
+    duration_s: float = Field(2, gt=0, le=300)
+    amplitude: float | None = Field(None, gt=0, le=100_000)
+
+
+class ScheduledFault(FaultRequest):
+    start_seq: int = Field(ge=0, le=3_000_000)
 
 
 class Settings(BaseModel):
@@ -29,6 +41,8 @@ class Settings(BaseModel):
     interval_s: float = Field(30, ge=1, le=86_400)
     max_gap_s: float = Field(45, ge=1, le=86_400)
     record_mode: Literal["full", "selective"] = "selective"
+    episode_seconds: int | None = Field(None, ge=1, le=3600)
+    fault_plan: list[ScheduledFault] = Field(default_factory=list, max_length=64)
     detection_threshold_rad_s: float = Field(0.002, gt=0, le=1)
     battery_initial_soc_pct: float = Field(70, ge=5, le=100)
     battery_capacity_ah: float = Field(40, ge=0.001, le=10_000)
@@ -36,13 +50,13 @@ class Settings(BaseModel):
     battery_solar_w: float = Field(450, ge=0, le=10_000)
     battery_speed: float = Field(60, ge=1, le=600)
 
-
-class FaultRequest(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
-    kind: str = "spike"
-    axis: str = "x"
-    duration_s: float = Field(2, gt=0, le=300)
-    amplitude: float | None = Field(None, gt=0, le=100_000)
+    @model_validator(mode="after")
+    def check_episode(self):
+        if self.episode_seconds is not None:
+            cap = self.episode_seconds * self.sample_rate_hz
+            if any(item.start_seq >= cap for item in self.fault_plan):
+                raise ValueError("计划注入的序号必须在 episode 内")
+        return self
 
 
 @dataclass(frozen=True)
@@ -131,7 +145,7 @@ class FaultInjector:
         active = self.prepare(seq)
         # A manual fault wins on its axis if it overlaps an automatic fault.
         winners = {(f.kind == "charge_limit", f.axis): f for f in sorted(
-            active, key=lambda f: (f.source == "manual", f.start_seq))}
+            active, key=lambda f: (f.source != "auto", f.start_seq))}
         measured = values.copy()
         next_held = {}
         effective = set()
@@ -181,12 +195,14 @@ class FaultInjector:
 class Simulator:
     def __init__(self, settings: Settings, recorder: RecordingSink,
                  source_factory=None, injector_factory=FaultInjector, *,
-                 sample_sink: Callable[[dict], None] | None = None):
+                 sample_sink: Callable[[dict], None] | None = None,
+                 run_closed: Callable[[str], None] | None = None):
         self.settings = settings
         self.recorder = recorder
         self.source_factory = source_factory
         self.injector_factory = injector_factory
         self.sample_sink = sample_sink
+        self.run_closed = run_closed
         self.source = None
         self.injector = None
         self.run_id = None
@@ -212,8 +228,12 @@ class Simulator:
         return {"status": self.status, "settings": self.settings.model_dump(),
                 "run_id": self.run_id, "epoch": self.epoch, "history_s": HISTORY_S,
                 "sensor": sensor, "device": DEVICES[sensor], "channels": SOURCES[sensor].channels,
-                "unit": SOURCES[sensor].unit,
+                "unit": SOURCES[sensor].unit, "backend": self.backend,
                 "recording": self.recorder.active_name, "error": self.error}
+
+    @property
+    def backend(self):
+        return getattr(self.source, "backend", getattr(self.source_factory, "backend", "内置模型"))
 
     def start(self, settings: Settings):
         factory = self.source_factory or SOURCES[settings.sensor]
@@ -221,8 +241,17 @@ class Simulator:
             key.removeprefix("battery_"): value for key, value in settings.model_dump().items()
             if key.startswith("battery_")}
         source = factory(settings.sample_rate_hz, settings.seed, **options)
-        injector = self.injector_factory(settings, source.channels)
-        self.stop()
+        try:
+            injector = self.injector_factory(settings, source.channels)
+            epoch = time.time()
+            injector.time_origin = epoch
+            for fault in settings.fault_plan:
+                injector.add(fault.start_seq, fault, "planned")
+            self.stop()
+        except Exception:
+            if close := getattr(source, "close", None):
+                close()
+            raise
         self.error = None
         history = RunHistory()
         try:
@@ -230,11 +259,12 @@ class Simulator:
                 self.recorder.start(source.name, source.channels, source.unit, self.units(settings.sensor))
         except Exception:
             history.close()
+            if close := getattr(source, "close", None):
+                close()
             raise
         self.close_history()
         self.history = history
-        self.epoch = time.time()
-        injector.time_origin = self.epoch
+        self.epoch = epoch
         self.settings, self.source, self.injector = settings, source, injector
         self.thresholds = {channel["id"]: channel["threshold"] for channel in device_channels(settings.sensor)}
         if settings.sensor == "gyroscope":
@@ -281,11 +311,18 @@ class Simulator:
             self.task = None
 
     def stop(self):
+        was_active = self.status in ("running", "paused")
         self._cancel_task()
         self.status = "stopped" if self.run_id else "idle"
         try:
-            self.recorder.stop()
+            try:
+                self.recorder.stop()
+            finally:
+                if close := getattr(self.source, "close", None):
+                    close()
         finally:
+            if was_active and self.run_id and self.run_closed:
+                self.run_closed(self.run_id)
             self.notify(True)
 
     def manual(self, spec: FaultRequest):
@@ -314,7 +351,7 @@ class Simulator:
         t_s = self.epoch + sim_s
         if self.settings.sensor == "battery":
             active = [f for f in self.injector.prepare(self.seq) if f.kind == "charge_limit"]
-            limit = max(active, key=lambda f: (f.source == "manual", f.start_seq), default=None)
+            limit = max(active, key=lambda f: (f.source != "auto", f.start_seq), default=None)
             self.source.charge_fraction = 1 - limit.amplitude if limit else 1
         reading = self.source.read(sim_s)
         context = reading.context.copy()
@@ -353,6 +390,10 @@ class Simulator:
             while True:
                 await asyncio.sleep(max(0, deadline - loop.time()))
                 self.tick()
+                if self.settings.episode_seconds is not None and self.seq >= self.settings.episode_seconds * self.settings.sample_rate_hz:
+                    self.task = None
+                    self.stop()
+                    return
                 # Preserve phase for short jitter. After a long stall, rebase rather than burst.
                 deadline = max(deadline + dt, loop.time() - dt)
         except asyncio.CancelledError:
@@ -361,9 +402,5 @@ class Simulator:
             import logging
             logging.getLogger(__name__).exception("Simulator stopped")
             self.error = "仿真出错已停止，请查看服务终端"
-            self.status = "stopped"
             self.task = None
-            try:
-                self.recorder.stop()
-            finally:
-                self.notify(True)
+            self.stop()

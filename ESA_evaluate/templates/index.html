@@ -1,0 +1,163 @@
+{% from '_display_time.html' import display_time %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESA · 异常检测评测台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='chart.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='leaderboard.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='channel_table.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
+  <script defer src="{{ url_for('static', filename='time_display.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='chart.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='workspace.js') }}"></script>
+  {% if not simulation %}<script defer src="{{ url_for('static', filename='app.js') }}"></script>{% endif %}
+  <script defer src="{{ url_for('static', filename='channel_table.js') }}"></script>
+</head>
+<body class="workspace-layout">
+<header><div class="container brand"><span class="brand-mark">ESA</span><div><strong>异常检测评测台</strong><small>ANOMALY EVALUATION · LOCAL PROTOTYPE</small></div>{% if simulation %}<a class="brand-link" href="{{ monitor_url }}">返回遥测监测</a>{% else %}<a class="brand-link" href="#leaderboard" data-module-link="leaderboard">排行榜</a>{% endif %}<span class="badge">EVENT-WISE F<sub>0.5</sub></span></div></header>
+<main class="container workspace-main">
+  <section class="intro"><div>{% if simulation %}<p class="eyebrow">TELEMETRY MONITOR · SIMULATION</p><h1>仿真评估 · {{ simulation.sensor }}</h1><p>{{ simulation.manifest.simulator }} · 报告 {{ simulation.manifest.episode_id }} · {{ simulation.sample_count }} 帧</p>{% else %}<p class="eyebrow">ESA ANOMALY DATASET</p><h1>从预测区间，到事件发现能力。</h1><p>逐通道独立评分，总体取通道宏平均。支持手动输入与 CSV／JSON 批量评测。</p>{% endif %}</div>{% if not simulation %}<div class="intro-stat"><b>03</b><span>MISSIONS · ONE METRIC</span></div>{% endif %}</section>
+  <div id="workspace" class="workspace-shell">
+  {% set modules = [('curves','曲线分析'),('results','指标结果')] if simulation else [('protocol','评测协议'),('submit','提交预测'),('validation','校验预览'),('results','指标结果'),('curves','曲线分析'),('leaderboard','排行榜')] %}
+  <nav id="module-nav" class="module-nav" role="tablist" aria-label="功能模块">{% for key,label in modules %}<button type="button" id="module-tab-{{ key }}" role="tab" data-module-target="{{ key }}" aria-controls="module-{{ key }}" aria-selected="{{ 'true' if active_module == key else 'false' }}" tabindex="{{ '0' if active_module == key else '-1' }}">{{ label }}</button>{% endfor %}</nav>
+  <div id="page-feedback">{% if error %}<div role="alert" class="alert error">{{ error }}</div>{% endif %}</div>
+  <div id="workspace-status" class="workspace-status" role="status" aria-live="polite" hidden></div>
+  <div id="workspace-scroll" class="workspace-content">
+  {% if not simulation %}
+  <form id="evaluation-form" method="post" enctype="multipart/form-data">
+    <input type="hidden" id="source" name="source" value="{{ source }}">
+    <section id="module-protocol" class="panel module-panel" data-module="protocol" role="tabpanel" aria-labelledby="module-tab-protocol" {{ 'hidden' if active_module != 'protocol' }}>
+      <div class="section-heading"><h2><span>01</span> 评测协议</h2>{% if source == 'demo' %}<span class="badge demo">演示数据</span>{% endif %}</div>
+      <div class="settings-grid evaluation-settings">
+        <label>Mission<select id="mission" name="mission" class="context-select">{% for m in missions %}<option value="{{ m }}" {{ 'selected' if m == mission }}>{{ m }}{{ '：自定义评测' if m == 'Mission3' }}</option>{% endfor %}<option value="custom" disabled data-interface="{{ url_for('custom_dataset_interface') }}">自定义数据集（预留）</option></select></label>
+        <div class="fixed-categories"><span>评分事件类别</span><p>Anomaly + Rare Event + Communication Gap</p></div>
+      </div>
+      {% if cfg %}
+      <input type="hidden" name="version" value="{{ cfg.version }}">
+      <div id="protocol-meta" class="protocol"><div><span>数据版本</span><b>{{ cfg.version }}</b></div><div><span>评测窗口 · UTC</span><b>{{ cfg.start or '待填写' }} → {{ cfg.end or '待填写' }}</b></div>
+      {% if dataset %}<details><summary>目标通道（{{ dataset.channels|length }} 个）</summary><p class="channel-list">{{ dataset.channels|join(' · ') }}</p></details>{% endif %}</div>
+      <div id="protocol-warnings">{% if cfg.label_warnings %}<details class="alert warning" open><summary>真实标签质量提示（{{ cfg.label_warnings|length }} 条，详情保存在结果配置中）</summary><ul>{% for warning in cfg.label_warnings %}<li>{{ warning }}</li>{% endfor %}</ul></details>{% endif %}</div>
+      {% if source == 'real' or range_start %}
+      <div class="range-grid"><label>评测窗口开始（UTC）<input class="score-config" type="text" name="range_start" value="{{ range_start }}" placeholder="未配置，请填写观测开始时间"></label><label>评测窗口结束（UTC）<input class="score-config" type="text" name="range_end" value="{{ range_end }}" placeholder="未配置，请填写观测结束时间"></label></div>
+      <label class="checkbox"><input class="score-config" type="checkbox" name="confirm_range" value="yes" {{ 'checked' if range_confirmed }}>确认自定义窗口</label>
+      <details><summary>时间格式怎么看？</summary><p class="muted"><code>2004-12-01T20:42:15.429Z</code> = 2004 年 12 月 1 日 20:42:15.429（UTC）。<code>T</code> 分隔日期和时间，<code>.429</code> 是 429 毫秒，<code>Z</code> 表示 UTC。北京时间需加 8 小时，为次日 04:42:15.429。推荐保留数据里的 Z 格式；若按北京时间输入，请明确带 <code>+08:00</code>，例如 <code>2004-12-02T04:42:15.429+08:00</code>。</p></details>
+      {% endif %}{% endif %}
+      <div class="toolbar"><button type="button" class="primary" data-module-link="submit">下一步：提交预测 →</button><button type="button" class="secondary" data-module-link="leaderboard">查看排行榜</button><button type="submit" name="action" value="leaderboard" formnovalidate hidden>刷新排行榜</button></div>
+    </section>
+    <section id="module-submit" class="panel module-panel" data-module="submit" role="tabpanel" aria-labelledby="module-tab-submit" {{ 'hidden' if active_module != 'submit' }}>
+      <div class="section-heading"><h2><span>02</span> 算法预测</h2></div>
+      <div class="submission-identity"><label for="user-id">用户 ID</label><input id="user-id" name="user_id" value="{{ user_id }}" maxlength="128" placeholder="用户／算法 ID" {{ 'required' if mode == 'manual' }}><p id="identity-error" class="alert error" role="alert" {{ 'hidden' if not identity_error }}>{{ identity_error or '' }}</p></div>
+      <div class="tabs" role="group" aria-label="输入模式"><label><input type="radio" name="mode" value="csv" {{ 'checked' if mode == 'csv' }}>上传 CSV</label><label><input type="radio" name="mode" value="json" {{ 'checked' if mode == 'json' }}>上传 JSON</label><label><input type="radio" name="mode" value="manual" {{ 'checked' if mode == 'manual' }}>手动输入</label></div>
+      <div id="manual-input" {{ 'hidden' if mode != 'manual' }}>
+        <div class="table-wrap"><table class="input-table"><thead><tr><th>通道</th><th>开始时间 · UTC</th><th>结束时间 · UTC</th><th></th></tr></thead><tbody id="prediction-rows">
+        {% for row in rows %}<tr><td><select name="channel" aria-label="通道">{% if not dataset or row.channel not in dataset.channels %}<option selected value="{{ row.channel }}">{{ row.channel }}</option>{% endif %}{% if dataset %}{% for c in dataset.channels %}<option value="{{ c }}" {{ 'selected' if c == row.channel }}>{{ c }}</option>{% endfor %}{% endif %}</select></td><td><input name="starttime" value="{{ row.starttime }}" placeholder="2024-01-01T00:00:10Z" aria-label="开始时间"></td><td><input name="endtime" value="{{ row.endtime }}" placeholder="2024-01-01T00:00:20Z" aria-label="结束时间"></td><td><button type="button" class="delete-row quiet" aria-label="删除输入行">删除</button></td></tr>{% endfor %}
+        </tbody></table></div>
+        <div class="toolbar"><button type="button" id="add-row" class="secondary">＋ 添加一行</button><button type="button" id="load-example" class="secondary" {{ 'disabled' if source != 'demo' }}>加载当前 Mission 演示预测</button><button type="button" id="clear-rows" class="quiet">清空输入</button></div>
+        <p class="muted">清空所有行后可提交空预测。每个空白输入行会作为错误报告，请删除不用的行。</p>
+      </div>
+      <div id="csv-input" {{ 'hidden' if mode == 'manual' }}>
+        <div class="upload-zone"><strong>上传完整预测结果</strong><p data-upload-format="csv" {{ 'hidden' if mode != 'csv' }}>CSV 必需字段：channel,starttime,endtime · 兼容 ESA 大写字段、UTF-8 BOM</p><p data-upload-format="json" {{ 'hidden' if mode != 'json' }}>JSON 格式：预测对象数组，或 {"predictions": [...]}；每条包含 channel、starttime、endtime 字符串。空预测上传 []。</p><input id="prediction-csv" type="file" name="prediction_csv" accept=".csv,text/csv" {{ 'hidden disabled' if mode != 'csv' }} aria-label="上传预测 CSV"><input id="prediction-json" type="file" name="prediction_json" accept=".json,application/json" {{ 'hidden disabled' if mode != 'json' }} aria-label="上传预测 JSON"><small>文件上限 {{ max_bytes }} 字节 · 记录上限 {{ max_records }} · 预览前 100 条，评分使用全部记录</small></div>
+        <input type="hidden" id="upload-token" name="upload_token" value="{{ upload_token }}">
+        <div class="toolbar"><button type="submit" name="action" value="preview" class="secondary">上传并预览 / 校验</button>{% if source == 'demo' %}<a data-upload-format="csv" {{ 'hidden' if mode != 'csv' }} href="{{ url_for('demo_csv', mission=mission if mission in missions else 'Mission1', kind='template') }}">演示 CSV 模板</a><a data-upload-format="csv" {{ 'hidden' if mode != 'csv' }} href="{{ url_for('demo_csv', mission=mission if mission in missions else 'Mission1', kind='predictions') }}">演示预测 CSV（10 条）</a><a data-upload-format="json" {{ 'hidden' if mode != 'json' }} href="{{ url_for('demo_json', mission=mission if mission in missions else 'Mission1', kind='template') }}">演示 JSON 模板</a><a data-upload-format="json" {{ 'hidden' if mode != 'json' }} href="{{ url_for('demo_json', mission=mission if mission in missions else 'Mission1', kind='predictions') }}">演示预测 JSON（10 条）</a>{% else %}<a data-upload-format="csv" {{ 'hidden' if mode != 'csv' }} href="{{ url_for('real_sample', mission=mission if mission in missions else 'Mission1', format='csv') }}">真实管线自检 CSV（10 条）</a><a data-upload-format="json" {{ 'hidden' if mode != 'json' }} href="{{ url_for('real_sample', mission=mission if mission in missions else 'Mission1', format='json') }}">真实管线自检 JSON（10 条）</a><a href="{{ url_for('real_sample_guide') }}">下载样例范围与说明</a>{% endif %}</div>
+        {% if source == 'real' and mission == 'Mission3' %}<p class="muted">样例窗口：2000-01-01T00:00:00Z → 2004-01-01T00:00:00Z</p>{% endif %}
+      </div>
+      <div id="stale-notice" class="alert warning" hidden>评分配置或预测已变化，旧结果与校验已失效，请重新校验并评测。</div>
+      <div id="client-message" class="alert warning" hidden></div>
+      <div class="submit-row compact-submit"><button class="primary" type="submit" name="action" value="evaluate">开始评测 →</button></div>
+    </section>
+  </form>
+  {% endif %}
+  {% macro visualization() %}
+  <section id="raw-visualization" class="panel" aria-labelledby="raw-chart-title">
+    <div class="section-heading"><h2 id="raw-chart-title"><span>05</span> 原始数据曲线与检测区间</h2><span class="badge {{ 'demo' if source == 'demo' else '' }}">{{ '仿真遥测 · 已归档' if simulation else ('演示合成序列 · 非真实 ESA' if source == 'demo' else '真实 ESA 原始序列') }}</span></div>
+    <div class="chart-toolbar">
+      <details class="chart-channel-picker"><summary>选择通道 · <span id="chart-channel-count">1</span> 个</summary><div class="channel-picker-body"><input id="chart-channel-search" type="search" placeholder="搜索通道" aria-label="搜索图表通道"><div id="chart-channels" class="channel-options">{% for c in dataset.channels %}<label><input type="checkbox" value="{{ c }}" {{ 'checked' if c == chart.channel }}>{{ c }}</label>{% endfor %}</div><div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选</button><button type="button" id="chart-select-first" class="quiet">仅保留首个</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div></div></details>
+      <label>快捷视野（滚轮连续缩放）<select id="chart-scale"><option value="custom">连续视窗</option><option value="full">{{ '完整评分窗口' if simulation else '全部历史' }}</option>{% if simulation %}<option value="30s">30 秒</option><option value="10s">10 秒</option><option value="5s">5 秒</option><option value="1s">1 秒</option>{% else %}<option value="year">约一年</option><option value="month">约一月</option><option value="week">约一周</option><option value="day">约一天</option><option value="hour">约一小时</option>{% endif %}</select></label>
+      <label>定位时间 · {{ '本地时间' if simulation else 'UTC' }}<input type="datetime-local" step="{{ '0.001' if simulation else '1' }}" id="chart-date"></label>
+      <div class="chart-navigation"><button type="button" id="chart-previous" class="secondary">← 平移</button><button type="button" id="chart-next" class="secondary">平移 →</button><button type="button" id="chart-refresh" class="secondary">重新加载</button></div>
+    </div>
+    <div class="chart-toolbar chart-processing"><label>显示处理<select id="chart-display"><option value="auto">自动：远景聚合／近景原始</option><option value="raw">原始折线（保极值抽样）</option><option value="aggregate">时间桶中位数 + 范围带</option><option value="moving">时间窗移动平均</option><option value="kernel">高斯核平滑</option></select></label><label>平滑窗口／带宽（秒）<input id="chart-bandwidth" type="number" min="0.001" step="any" placeholder="空为视窗跨度的 1/50"></label><label>多通道纵轴<select id="chart-layout"><option value="normalized">参考标准化叠加</option><option value="raw">原始值叠加（注意单位）</option><option value="lanes">分通道泳道</option></select></label><label class="checkbox"><input id="chart-extrema" type="checkbox" checked>显示极值包络</label><label class="checkbox"><input id="chart-event-colors" type="checkbox" checked>单通道按事件类别着色</label></div>
+    <div class="chart-checkpoints"><button type="button" id="chart-pred-previous" class="secondary" disabled>上一预测 K</button><button type="button" id="chart-pred-next" class="secondary" disabled>下一预测 J</button><button type="button" id="chart-pred-focus" class="secondary" disabled>聚焦当前检查点</button><button type="button" id="chart-back" class="quiet" disabled>返回上一视图</button><span id="chart-checkpoint-status" class="muted">评测后可导航已选通道的预测区间。</span></div>
+    <div class="chart-legend"><span class="anomaly-key">Anomaly（红色斜线 · 起止虚线）</span><span class="rare-gap-key">Rare Event／Communication Gap（黄色斜线 · 起止虚线）</span><span class="detection-key">算法预测（绿色带）</span><span class="range-key">P5–P95 波动带／可选极值包络</span><span>事件按类别配色；灰底为本次评分范围之外。</span></div>
+    <div id="chart-channel-legend" class="chart-channel-legend" role="group" aria-label="通道颜色图例"></div><p id="chart-highlight-status" class="muted" aria-live="polite">悬停通道图例可浮起加粗对应曲线。</p>
+    <div class="chart-event-controls"><div id="chart-event-legend" class="chart-event-legend" role="group" aria-label="事件颜色图例"></div><button type="button" id="chart-default" class="secondary">返回默认视图</button></div>
+    <p class="muted">悬停事件标签：下方对应的真实标签片段浮起突出显示；移开恢复。点击：{{ '聚焦该仿真事件' if simulation else '跳到事件起始日，并缩小为当天居中的日视窗（UTC）' }}。</p><p id="chart-event-navigation" class="muted" role="status" aria-live="polite" hidden></p>
+    <p id="chart-status" class="muted" role="status" aria-live="polite">正在读取当前时间窗口。{% if not simulation %}真实通道首次加载需要解压一个通道文件。{% endif %}</p>
+    <div id="chart-error" class="alert error" role="alert" hidden></div>
+    <div class="raw-chart-scroll" tabindex="0" aria-label="原始曲线，可横向滚动">
+      <svg id="raw-chart" class="raw-chart" width="1000" height="420" role="img" aria-label="可缩放的多通道序列与检测区间"></svg>
+      <div class="event-track-scroll"><svg id="chart-event-tracks" role="img" aria-label="逐通道真实事件标签条"></svg></div>
+    </div>
+    <div class="chart-readout"><span id="chart-hover-hint">悬停查看原始采样或聚合桶详情；移开后隐藏。拖动画布平移，滚轮以鼠标位置连续缩放。</span><output id="chart-tooltip" hidden aria-live="polite"></output></div>
+    <div class="overview-heading"><strong>{{ '评分时间轴' if simulation else '全历史时间轴' }}</strong><span id="chart-overview-caption" class="muted">点击定位，拖动选框平移，拖动两端调整跨度。</span></div><svg id="chart-overview" height="85" role="img" aria-label="全数据集时间范围与当前视窗" tabindex="0"></svg>
+    <p id="chart-view-summary" class="muted"></p>
+    <p class="muted">显示聚合、平滑、通道选择和缩放均不参与评分。预测阴影取预测区间与有效曲线时间的交集；重叠只填一次，不跨采样空档。点检测的最小视觉宽度不改变零时长语义。类别通道保留状态序列，不做数值平滑。</p>
+    <details><summary>标签含义与未覆盖序列</summary><p class="muted">未覆盖事件标签仅表示当前通道没有有效标签匹配，不等于已确认正常；可能包含普通运行背景或未标注行为。Rare Event 是类别表标注的罕见正常事件，不按数值出现频率猜测。Invalid Segment 不是正常事件；演示中的 Invalid 为同类写法。</p><table><thead><tr><th>真实数据类别</th><th>含义</th></tr></thead><tbody><tr><td>Anomaly</td><td>已标注异常，不必然等于已确认物理故障</td></tr><tr><td>Rare Event</td><td>罕见但正常的特殊运行事件</td></tr><tr><td>Communication Gap</td><td>通信或接收中断相关区间</td></tr><tr><td>Invalid Segment</td><td>无效片段，不能直接当作正常观测</td></tr></tbody></table></details>
+  </section>
+  {% endmacro %}
+  {% if not simulation %}
+  <div id="module-validation" class="module-panel" data-module="validation" role="tabpanel" aria-labelledby="module-tab-validation" {{ 'hidden' if active_module != 'validation' }}>
+  {% if report %}
+  <section id="validation-report" class="panel"><div class="section-heading"><h2><span>03</span> {{ 'JSON 预览与校验' if mode == 'json' else ('CSV 预览与校验' if mode == 'csv' else '输入校验') }}</h2><span class="badge {{ 'bad' if report.errors else 'good' }}">{{ '存在错误 · 已阻止评分' if report.errors else '校验通过' }}</span></div>
+    {% if report.filename %}<p>文件：<strong>{{ report.filename }}</strong></p>{% endif %}
+    <div class="summary-grid"><div><b>{{ report.raw_count }}</b><span>原始记录</span></div><div><b>{{ report.valid_count }}</b><span>有效记录（含重复）</span></div><div><b>{{ report.duplicate_count }}</b><span>完全重复 / 已去重</span></div><div><b>{{ report.channel_count }}</b><span>涉及通道</span></div></div>
+    <p class="muted">预测时间覆盖：{{ report.coverage|join(' → ') if report.coverage else '无有效预测' }}。覆盖范围不会改变固定评测窗口。</p>
+    {% for warning in report.warnings %}<p class="alert warning">{{ warning }}</p>{% endfor %}
+    {% if report.errors %}<div class="alert error"><strong>请修正以下错误后重新提交：</strong><ul>{% for e in report.errors %}<li>{% if e.line == 0 %}{{ '整体输入' if mode == 'manual' else '文件' }}{% else %}{{ 'JSON 记录' if mode == 'json' else ('CSV 行' if mode == 'csv' else '输入行') }} {{ e.line }}{% endif %}：{{ e.message }}</li>{% endfor %}</ul></div><form method="post" action="/download/errors"><input type="hidden" name="token" value="{{ errors_token }}"><button class="secondary">下载错误明细 CSV</button></form>{% endif %}
+    <details {{ 'open' if report.errors }}><summary>记录预览（最多 100 条）</summary><div class="table-wrap"><table><thead><tr><th>{{ '记录序号' if mode == 'json' else '行号' }}</th><th>通道</th><th>开始</th><th>结束</th><th>校验</th></tr></thead><tbody>{% for r in report.preview %}<tr class="{{ 'invalid-row' if r.errors }}"><td>{{ r.line }}</td><td>{{ r.channel }}</td><td>{{ r.starttime }}</td><td>{{ r.endtime }}</td><td>{{ r.errors|join('；') if r.errors else '有效' }}</td></tr>{% endfor %}</tbody></table></div></details>
+  </section>{% endif %}
+  <div class="module-empty" data-module-empty {{ 'hidden' if report }}><p>尚未校验预测文件。</p><button type="button" class="secondary" data-module-link="submit">前往提交预测</button></div>
+  </div>
+  {% endif %}
+  <div id="module-results" class="module-panel" data-module="results" role="tabpanel" aria-labelledby="module-tab-results" {{ 'hidden' if active_module != 'results' }}>
+  {% if result %}
+  <section id="evaluation-result" class="panel results"><div class="section-heading"><h2><span>04</span> 评测结果</h2><span class="badge">{% if simulation %}仿真 · {{ simulation.sensor }}{% else %}{{ mission }} · {{ result.config.version }} · {{ '演示' if source == 'demo' else '真实标签' }}{% endif %}</span></div>
+    {% if simulation %}
+    <p class="muted">{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }}（本地时间） · {{ dataset.channels|length }} 个目标通道 · 评估 ID {{ simulation.id }}</p>
+    {% else %}
+    <p class="muted">{{ result.config.selected_categories|join(' + ') }} · {{ result.config.start }} → {{ result.config.end }} · {{ result.config.target_channels|length }} 个目标通道</p>
+    <div class="submission-receipt"><strong>提交 ID：{{ result.submission.user_id }}</strong><span>提交时间：<time datetime="{{ result.submission.submitted_at }}">{{ result.submission.submitted_at }}</time>（UTC）</span>{% if not result.submission.persisted %}<span class="submission-note">榜单未保存，请查看排行榜模块。</span>{% elif not result.submission.eligible %}<span>本次总分不适用，记录已保存但不参与排名。</span>{% elif result.submission.best_updated %}<span>已记录本 ID 最佳成绩 · 当前第 {{ result.submission.rank }} 名。</span>{% else %}<span>本次未超过历史最佳；榜单保留 {{ result.submission.best_score|score }}，最佳提交时间 {{ result.submission.best_submitted_at }}。</span>{% endif %}</div>
+    {% endif %}
+    {% if result.reasons %}<div class="alert warning"><strong>不适用</strong>{% for reason in result.reasons %}<p>{{ reason }}</p>{% endfor %}</div>{% endif %}
+    {% for warning in result.warnings %}<p class="alert warning">{{ warning }}</p>{% endfor %}
+    <p class="muted">当前为“逐通道 + 宏平均”自定义汇总协议；单通道使用 ESA corrected event-wise 核心，不等同于官方跨通道合并分数。</p>
+    <div class="metric-grid">
+      <div class="metric featured"><span>总体 F<sub>0.5</sub> · 通道宏平均</span><b>{{ result.metrics.f0_5|score }}</b><small>{{ result.aggregation.valid_channel_counts.f0_5 }} / {{ result.aggregation.total_channels }} 个通道参与</small><small>先逐通道计算 F = 1.25 × P × R /（0.25 × P + R），再对各通道 F 取算术平均；P 为修正精确率。</small></div>
+      <div class="metric"><span>总体修正精确率 · 宏平均</span><b>{{ result.metrics.p_corrected|score }}</b><small>{{ result.aggregation.valid_channel_counts.p_corrected }} / {{ result.aggregation.total_channels }} 个通道参与</small><small>每通道 P = 检出 /（检出 + 误报区间）× 正常时间未报警比例；总体为各通道 P 的均值。</small></div>
+      <div class="metric"><span>总体召回率 · 宏平均</span><b>{{ result.metrics.recall|score }}</b><small>{{ result.aggregation.valid_channel_counts.recall }} / {{ result.aggregation.total_channels }} 个通道参与</small><small>每通道 R = 检出事件数 / 该通道可评测事件数；总体为各通道 R 的均值。</small></div>
+    </div>
+    <h3>逐通道评测结果</h3>
+    {% include '_channel_results.html' %}
+    <p class="muted">无可评测事件或正常时长为零时，对应未定义指标为“不适用”，不填 0 或 1；仅该指标的非 null 通道参与平均，各指标分母可能不同。无预测的通道仍正常评分。</p>
+    <div class="summary-grid"><div><b>{{ result.metrics.event_count }}</b><span>事件-通道总数</span></div><div><b>{{ result.metrics.detected_count }}</b><span>检出 · 事件-通道</span></div><div><b>{{ result.metrics.missed_count }}</b><span>漏检 · 事件-通道</span></div><div><b>{{ result.metrics.false_positive_count }}</b><span>误报区间合计</span></div></div>
+    <p class="muted">去重后的真实事件 ID 为 {{ result.metrics.unique_event_count }} 个。同一事件影响多个通道时分别计数；以上计数是各通道合计，不是宏平均分数。</p>
+    <details><summary>总体 P_event、TNR、平均分母和完整配置</summary><p>P_event 宏平均 = {{ result.metrics.p_event|score }}（{{ result.aggregation.valid_channel_counts.p_event }} 个通道） · TNR 宏平均 = {{ result.metrics.tnr|score }}（{{ result.aggregation.valid_channel_counts.tnr }} 个通道）</p><p class="muted">总体修正精确率是各通道 P_event × TNR 的均值，不能用两个总体均值相乘代替；总体 F0.5 也不能用总体精确率、召回率重新计算。</p><p>各通道正常时长合计 {{ result.metrics.nominal_seconds }} 通道·秒 · 正常时间误报覆盖合计 {{ result.metrics.false_positive_seconds }} 通道·秒</p><pre>{{ result.aggregation|tojson(indent=2) }}</pre><pre>{{ result.config|tojson(indent=2) }}</pre></details>
+    <details><summary>各通道内部合并后的预测区间（{{ result.predictions|length }} 个）</summary><div class="table-wrap"><table><thead><tr><th>通道</th><th>开始 · {{ '本地时间' if simulation else 'UTC' }}</th><th>结束 · {{ '本地时间' if simulation else 'UTC' }}</th><th>端点</th><th>状态</th></tr></thead><tbody>{% for p in result.predictions %}<tr><td>{{ p.channel }}</td><td>{{ display_time(p.interval|interval_time('start'), simulation) }}</td><td>{{ display_time(p.interval|interval_time('end'), simulation) }}</td><td>{{ '[点]' if p.interval.point else ('闭区间' if p.interval.right_closed else '[start,end)') }}</td><td>{{ '命中该通道目标事件' if p.matched_selected else ('误报' if p.false_positive else '与该通道未选类别相交，不计事件误报') }}</td></tr>{% endfor %}</tbody></table></div></details>
+    <div class="toolbar downloads">{% if simulation %}<a href="{{ url_for('simulations.data', evaluation_id=simulation.id) }}">查看归档 JSON</a>{% else %}<form method="post" action="/download/csv"><input type="hidden" id="result-token" name="token" value="{{ result_token }}"><button class="primary">下载评测结果 CSV</button></form>{% endif %}</div>
+  </section>{% endif %}
+  <div class="module-empty" data-module-empty {{ 'hidden' if result }}><p>尚未生成评测结果。</p><button type="button" class="secondary" data-module-link="submit">前往提交预测</button></div>
+  </div>
+  <div id="module-curves" class="module-panel" data-module="curves" role="tabpanel" aria-labelledby="module-tab-curves" {{ 'hidden' if active_module != 'curves' }}>
+  <section class="panel" aria-label="仿真记录选择">
+    <div class="chart-toolbar">
+      <label>仿真评估记录<select id="simulation-picker" data-url="{{ url_for('simulations.catalogue') }}" data-selected="{{ simulation.id if simulation else '' }}" data-sensor="{{ simulation.sensor if simulation else '' }}" disabled><option>正在加载…</option></select></label>
+      {% if simulation %}<button type="button" class="secondary" data-module-link="results">查看指标</button>{% endif %}
+    </div>
+    {% if simulation %}<p class="muted">{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }}（本地时间） · 检出 {{ result.metrics.detected_count }} / {{ result.metrics.event_count }} · 漏报 {{ result.metrics.missed_count }} · 误报 {{ result.metrics.false_positive_count }} · F0.5 {{ result.metrics.f0_5|score }}</p>{% endif %}
+  </section>
+  {% if chart %}{{ visualization() }}{% endif %}
+  <div class="module-empty" data-module-empty {{ 'hidden' if chart }}><p>确认评测协议后可查看原始曲线。</p><button type="button" class="secondary" data-module-link="protocol">前往评测协议</button></div>
+  </div>
+  {% if not simulation %}
+  <div id="module-leaderboard" class="module-panel" data-module="leaderboard" role="tabpanel" aria-labelledby="module-tab-leaderboard" {{ 'hidden' if active_module != 'leaderboard' }}>
+  <section id="leaderboard" class="panel"><div class="section-heading"><h2><span>06</span> 统一排行榜</h2><button type="button" class="secondary" data-submit-action="leaderboard">刷新排行榜</button></div>{% if leaderboard_error %}<p class="alert error" role="alert">{{ leaderboard_error }}</p>{% endif %}{% if board %}{% set current_user = result.submission.user_id if result else '' %}{% include '_leaderboard_table.html' %}{% endif %}</section>
+  </div>
+  {% endif %}
+  </div>
+  </div>
+  <footer>逐通道 ESA corrected event-wise · β = 0.5 · 总体为通道宏平均 · 不合并不同 Mission 的标签。</footer>
+</main>
+<script type="application/json" id="page-data">{{ {'channels': dataset.channels if dataset else [], 'has_result': result is not none, 'version': cfg.version if cfg else '', 'chart': chart, 'upload_filename': report.filename if report else '', 'meta': page_meta}|tojson }}</script>
+</body></html>

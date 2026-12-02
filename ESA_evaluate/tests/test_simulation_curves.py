@@ -1,0 +1,63 @@
+import json
+
+from datasets import iso
+from evaluation_api import evaluate_request, unix_timestamp
+from test_telemetry import page_data
+
+
+EVALUATION_ID = "a" * 32
+BASE = 1764157800.123456
+CHANNEL = "gyroscope_x"
+
+
+def save_archive(client, tmp_path):
+    client.application.config["SIMULATION_RESULTS_DIR"] = tmp_path
+    payload = {
+        "schema_version": "0.1", "time_unit": "unix_s",
+        "window": {"start_s": BASE, "end_s": BASE + 6},
+        "channels": [{"id": CHANNEL, "unit": "rad/s"}],
+        "truth": [{"event_id": "f1", "category": "Anomaly", "channel": CHANNEL,
+                   "start_s": BASE + 2, "end_s": BASE + 3}],
+        "predictions": [{"channel": CHANNEL, "start_s": BASE + 2, "end_s": BASE + 4}],
+    }
+    saved = dict(id=EVALUATION_ID, request=payload, result=evaluate_request(payload), sensor="gyroscope",
+                 manifest=dict(episode_id="episode-1", simulator="Basilisk"), sample_count=6,
+                 telemetry=[dict(t_s=BASE + i, values={CHANNEL: v}) for i, v in enumerate([0, 1, 2, None, 4, 5])])
+    (tmp_path / f"{EVALUATION_ID}.json").write_text(json.dumps(saved), encoding="utf-8")
+    return saved
+
+
+def test_archive_opens_in_existing_workbench_and_legacy_link_redirects(client, tmp_path):
+    save_archive(client, tmp_path)
+    response = client.get(f"/simulation-results/{EVALUATION_ID}")
+    assert response.headers["Location"] == f"/?evaluation_id={EVALUATION_ID}#curves"
+    page = client.get(response.headers["Location"])
+    html = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert page_data(page)["meta"]["active_module"] == "curves"
+    assert 'id="raw-chart"' in html and 'id="channel-scores"' in html
+    assert 'id="evaluation-form"' not in html
+    assert client.get("/simulation-results").json["records"][0]["id"] == EVALUATION_ID
+    assert client.get("/?evaluation_id=missing").status_code == 404
+
+
+def test_archived_curves_support_channels_gaps_and_prediction_navigation(client, tmp_path):
+    saved = save_archive(client, tmp_path)
+    archive = client.get(f"/simulation-results/{EVALUATION_ID}/data")
+    assert archive.json == saved
+    chart = page_data(client.get(f"/?evaluation_id={EVALUATION_ID}"))["chart"]
+    assert chart["kind"] == "simulation"
+    request = dict(token=chart["token"], kind="simulation", channels=[CHANNEL],
+                   view_start=chart["start"], view_end=chart["end"], include_checkpoints=True)
+    response = client.post("/api/series", json=request)
+    assert response.status_code == 200
+    data = response.json
+    series, = data["channels"]
+    assert data["has_scored_predictions"] and series["unit"] == "rad/s"
+    assert [[point[1] for point in segment] for segment in series["segments"]] == [[0, 1, 2], [4, 5]]
+    assert series["events"][0]["id"] == "f1"
+    assert series["segments"][0][-1][4] == ["f1"]
+    assert data["checkpoints"][0]["channels"] == [CHANNEL]
+    narrow = client.post("/api/series", json=dict(request, view_end=iso(unix_timestamp(BASE + 1.5, "view_end"))))
+    assert narrow.status_code == 200 and narrow.json["channels"][0]["raw_count"] == 2
+    assert client.post("/api/series", json=dict(request, token="invalid")).status_code == 400

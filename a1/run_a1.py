@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 DEFAULT_OUT = HERE / "out" / "acceptance"
+DEFAULT_ESA = REPO / "ESA_evaluate" if (REPO / "ESA_evaluate" / "app.py").is_file() else REPO.parent / "ESA_evaluate"
 
 import detector
 import generate
@@ -114,11 +115,11 @@ def git_head(path):
 
 
 def score(case_dir, esa_dir, esa_url):
-    script = ["-B", str(HERE / "score.py"), str(case_dir)]
+    command = [sys.executable, "-B", str(HERE / "score.py"), str(case_dir)]
     if esa_url:
-        command = [sys.executable, *script, "--esa-url", esa_url]
+        command += ["--esa-url", esa_url]
     else:
-        command = ["uv", "run", "--directory", str(esa_dir), "python", *script, "--esa-dir", str(esa_dir)]
+        command += ["--esa-dir", str(esa_dir)]
     completed = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=600)
     (case_dir / "evaluation.log").write_text(
         f"$ {' '.join(command)}\n\nSTDOUT\n{completed.stdout}\nSTDERR\n{completed.stderr}", encoding="utf-8")
@@ -200,7 +201,7 @@ if __name__ == "__main__":
 
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(DEFAULT_OUT))
-    parser.add_argument("--esa-dir", default=str(REPO.parent / "ESA_evaluate"))
+    parser.add_argument("--esa-dir", default=str(DEFAULT_ESA))
     parser.add_argument("--esa-url", help="已启动的 ESA 服务地址，如 http://127.0.0.1:5000")
     args = parser.parse_args()
     main(Path(args.out), Path(args.esa_dir), args.esa_url)

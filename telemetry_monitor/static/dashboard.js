@@ -3,7 +3,10 @@
 const $ = (id) => document.getElementById(id);
 const chart = new TelemetryChart($("chart"), $("point-tooltip"));
 let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
-const tabButtons = new Map(), workspaces = new Map(), hiddenChannels = new Map();
+let reconnectTimer = null;
+const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Map();
+let evaluationSignature = null, windowEdited = false;
+let evaluationsEnabled = false, evaluationRefresh = 0;
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
 const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
 const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
@@ -140,31 +143,30 @@ function configurePlots(device) {
 function controls() {
   const status = state?.status;
   const running = status === "running", paused = status === "paused";
-  $("start").disabled = busy || !state;
-  $("pause").disabled = busy || !(running || paused);
-  $("pause").textContent = paused ? "继续" : "暂停";
+  $("start-all").disabled = busy || !deviceOptions.size;
+  $("device-picker").disabled = busy || !deviceOptions.size;
+  $("evaluation-window").disabled = $("apply-evaluation-window").disabled = busy;
+  $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
+  $("confirm-evaluation-cleanup").disabled = $("cancel-evaluation-cleanup").disabled = busy;
+  $("start").disabled = busy || !state || running;
+  $("start").textContent = paused ? "继续" : "开始";
+  $("pause").disabled = busy || !running;
   $("stop").disabled = busy || !(running || paused);
   $("trigger").disabled = busy || !running;
   $("record").disabled = busy || state?.settings.record_mode !== "selective" || !(running || (paused && state.recording));
   $("record").textContent = state?.recording ? "结束录制" : "开始录制";
   $("record-status").textContent = state?.recording ? `正在录制：${state.recording}` :
     ({full: "全程模式：随新运行开始，停止后可下载。", selective: "选择性模式：点击开始 / 结束录制。"}[state?.settings.record_mode] ?? "未录制");
-  for (const [name, tab] of tabButtons) {
-    if (busy && name !== selected) tab.setAttribute("aria-disabled", "true");
-    else tab.removeAttribute("aria-disabled");
-  }
 }
 
-function updateTab(name, next) {
-  const badge = tabButtons.get(name)?.querySelector("small");
-  if (!badge) return;
-  badge.dataset.status = next.status;
-  badge.textContent = next.recording ? "录制中" : statusText[next.status];
+function updateDeviceOption(name, next) {
+  const option = deviceOptions.get(name);
+  if (option) option.textContent = `${devices[name].label} · ${next.recording ? "录制中" : statusText[next.status]}`;
 }
 
 function setState(next, requestFiles = false) {
   if (next.sensor !== selected) return;
-  updateTab(selected, next);
+  updateDeviceOption(selected, next);
   const first = !state;
   const deviceChanged = first || state.sensor !== next.sensor;
   const changedRun = next.run_id !== runId;
@@ -290,7 +292,7 @@ function draw() {
   slider.style.setProperty("--progress", `${slider.valueAsNumber / 10}%`);
   slider.setAttribute("aria-valuetext", live ? "实时" : `回看到 ${clockTime(right)}`);
   const device = state?.device;
-  $("plot-meta").textContent = `${statusText[state?.status] ?? "等待连接"} · ${device?.label ?? "遥测"} · ${state?.settings.sample_rate_hz ?? 10} Hz`;
+  $("plot-meta").textContent = `${statusText[state?.status] ?? "等待连接"} · ${device?.label ?? "遥测"} · ${state?.settings.sample_rate_hz ?? 10} Hz${state?.backend ? ` · ${state.backend}` : ""}`;
   $("view-mode").textContent = live ? "实时跟随" : "自由视图";
   $("view-mode").classList.toggle("following", live);
   $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${clockTime(left)} – ${clockTime(right)} · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
@@ -315,7 +317,7 @@ function draw() {
     const axes = group.channels.map((c) => c.id).filter((key) => !hiddenChannels.get(selected)?.has(key));
     const metadata = Object.fromEntries(group.channels.map((c, index) => [c.id, {...c, index}]));
     const message = !axes.length ? "曲线已隐藏，点击图例恢复" : latest ?
-      (loading && !points.length ? "正在读取历史数据…" : "") : "点击「开始新运行」";
+      (loading && !points.length ? "正在读取历史数据…" : "") : "点击「开始」或「全部开始新运行」";
     plot.draw({left, right, points, axes, metadata, message, unit: group.channels[0].unit, samplePeriod: dt,
       bounds: yViews.get(plot) ?? TelemetryChart.bounds(points, axes, left, right)});
     if (!drag && pointer?.plot === plot) plot.hover(pointer, kinds);
@@ -331,6 +333,11 @@ async function act(operation) {
 
 $("settings").addEventListener("submit", (e) => {
   e.preventDefault();
+  if (!state || state.status === "running") return;
+  if (state.status === "paused") {
+    act(async () => setState(await request(devicePath("/api/run/resume"), {})));
+    return;
+  }
   act(async () => setState(await request(devicePath("/api/run"), {...state.settings,
     sensor: selected,
     sample_rate_hz: $("rate").valueAsNumber, window_s: $("window").valueAsNumber,
@@ -339,7 +346,18 @@ $("settings").addEventListener("submit", (e) => {
     ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? state.settings[key] : $(key).valueAsNumber])),
   })));
 });
-$("pause").onclick = () => act(async () => setState(await request(devicePath(`/api/run/${state.status === "paused" ? "resume" : "pause"}`), {})));
+$("start-all").onclick = () => act(async () => {
+  const sessions = await request("/api/sessions");
+  if (Object.values(sessions).some(({status}) => ["running", "paused"].includes(status)) &&
+      !window.confirm("将结束当前设备会话并为所有设备开始新运行。是否继续？")) return;
+  const batch = await request("/api/run/restart-all", {});
+  for (const [name, next] of Object.entries(batch.devices)) updateDeviceOption(name, next);
+  setState(batch.devices[selected], true);
+  const errors = Object.entries(batch.errors).map(([name, message]) => `${devices[name].label}：${message}`);
+  if (errors.length) say(errors.join("；"), true);
+  else say("所有设备已开始新运行。");
+});
+$("pause").onclick = () => act(async () => setState(await request(devicePath("/api/run/pause"), {})));
 $("stop").onclick = () => act(async () => setState(await request(devicePath("/api/run/stop"), {})));
 $("record").onclick = () => act(async () => setState(await request(devicePath("/api/recording"), {enabled: !state.recording})));
 $("refresh").onclick = () => act(refreshFiles);
@@ -435,12 +453,20 @@ bindChart(chart);
 configVisibility(); controls();
 
 function connect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
   stream?.close();
   const connection = new EventSource(devicePath("/api/stream?history=true"));
   stream = connection;
   const current = (fn) => (event) => { if (stream === connection) fn(event); };
   connection.onopen = current(() => { $("connection").textContent = "已连接"; $("connection").classList.add("online"); });
-  connection.onerror = current(() => { $("connection").textContent = "正在重连"; $("connection").classList.remove("online"); });
+  connection.onerror = current(() => {
+    $("connection").textContent = "正在重连";
+    $("connection").classList.remove("online");
+    if (connection.readyState === EventSource.CLOSED && reconnectTimer === null) {
+      reconnectTimer = setTimeout(connect, 2000);
+    }
+  });
   const snapshot = current((e) => {
     const data = JSON.parse(e.data);
     setState(data.state);
@@ -453,58 +479,159 @@ function connect() {
   connection.addEventListener("gap", current(() => {
     samples = []; say("连接中断超过缓存时长，已从仍保留的样本继续。", true); scheduleDraw();
   }));
+  return connection;
 }
 
-function selectTab(sensor) {
+function selectDevice(sensor) {
   if (busy || (stream && sensor === selected)) return;
   if (state) workspaces.set(selected, {runId, live, viewEnd, zoomSpan,
     inputs: Object.fromEntries([...settingIds, ...batteryKeys].map((id) => [id, $(id).value])),
     yBounds: plots.map((plot) => yViews.get(plot)),
   });
   selected = sensor;
+  evaluationSignature = null;
+  $("evaluations").replaceChildren();
+  $("evaluation-status").textContent = "正在读取评估记录…";
+  refreshEvaluations().catch(() => {});
+  $("device-picker").value = sensor;
+  $("device-control-label").textContent = devices[sensor].label;
   state = null; runId = null; samples = []; live = true; viewEnd = 0; zoomSpan = null;
   pointer = null; finishDrag(); yViews.clear(); playbackPage = null;
   clearTimeout(playbackTimer); playbackTimer = null;
   playbackRequest?.abort(); playbackRequest = null;
-  for (const [name, tab] of tabButtons) {
-    tab.setAttribute("aria-selected", String(name === selected));
-    tab.tabIndex = name === selected ? 0 : -1;
-  }
-  $("device-panel").setAttribute("aria-labelledby", tabButtons.get(sensor).id);
   $("connection").textContent = "连接中";
   $("connection").classList.remove("online");
   $("files").textContent = "正在读取录制…";
   $("last-fault").textContent = "指令作用于下一条尚未推送的样本。";
   say("");
   configurePlots(devices[sensor]);
-  configVisibility(); controls(); scheduleDraw(); connect();
+  configVisibility(); controls(); scheduleDraw();
+  const connection = connect();
+  request(devicePath("/api/state", sensor)).then((next) => {
+    if (stream === connection && !state) setState(next);
+  }).catch((error) => {
+    if (stream === connection && !state) say(`读取设备状态失败：${error.message}`, true);
+  });
 }
 
-async function refreshTabs() {
+async function refreshDeviceOptions() {
   const states = await request("/api/sessions");
-  for (const [name, next] of Object.entries(states)) if (name !== selected || !state) updateTab(name, next);
+  for (const [name, next] of Object.entries(states)) if (name !== selected || !state) updateDeviceOption(name, next);
 }
 
-Promise.all([request("/api/devices"), request("/api/state")]).then(([catalogue, initial]) => {
-  devices = catalogue;
-  const names = Object.keys(devices);
-  for (const [i, name] of names.entries()) {
-    const tab = document.createElement("button"), badge = document.createElement("small");
-    tab.type = "button"; tab.id = `tab-${name}`;
-    tab.setAttribute("role", "tab"); tab.setAttribute("aria-controls", "device-panel");
-    badge.textContent = "等待启动";
-    tab.append(devices[name].label, badge);
-    tab.onclick = () => selectTab(name);
-    tab.onkeydown = (event) => {
-      const target = {ArrowLeft: (i + names.length - 1) % names.length, ArrowRight: (i + 1) % names.length,
-        Home: 0, End: names.length - 1}[event.key];
-      if (target == null || busy) return;
-      event.preventDefault(); selectTab(names[target]); tabButtons.get(names[target]).focus();
-    };
-    tabButtons.set(name, tab);
-    $("device-tabs").append(tab);
+async function refreshEvaluations() {
+  const sensor = selected;
+  const serial = ++evaluationRefresh;
+  const result = await request(devicePath("/api/evaluations", sensor));
+  if (sensor !== selected || serial !== evaluationRefresh) return;
+  evaluationsEnabled = result.enabled;
+  $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
+  const seconds = result.report_seconds;
+  $("evaluation-window-form").hidden = seconds == null;
+  if (seconds != null && !windowEdited) $("evaluation-window").value = seconds;
+  const latest = result.records.find((entry) => entry.session_id === runId);
+  const status = {waiting: "等待数据", scoring: "评分中", completed: "已评分", incomplete: "数据不完整", failed: "评分失败"};
+  $("evaluation-status").textContent = !result.enabled ? "自动评估未启用" :
+    `${result.local_detector ? `本地验证检测器 · ${seconds} 秒窗口` : "外部检测器 · 窗口由检测报告决定"} · ${latest ? `最近报告覆盖到 ${clockTime(latest.end_s)} · ${status[latest.status]}` : "等待报告"}`;
+  const signature = JSON.stringify(result.records);
+  if (signature === evaluationSignature) return;
+  evaluationSignature = signature;
+  $("evaluations").replaceChildren(...result.records.map((entry) => {
+    const row = document.createElement("tr"), metrics = entry.metrics;
+    const summary = metrics ? `检出 ${metrics.detected_count} / 漏报 ${metrics.missed_count} / 误报 ${metrics.false_positive_count} · F0.5 ${metrics.f0_5 == null ? "不适用" : metrics.f0_5.toFixed(3)}` :
+      `${status[entry.status]}${entry.error ? `：${entry.error}` : ""}`;
+    for (const text of [`${new Date(entry.start_s * 1000).toLocaleString("zh-CN")} – ${clockTime(entry.end_s)}`, entry.prediction_count, summary]) {
+      row.insertCell().textContent = text;
+    }
+    const cell = row.insertCell();
+    if (entry.url) {
+      const link = document.createElement("a");
+      link.href = entry.url; link.target = "_blank"; link.rel = "noopener"; link.textContent = "查看详情";
+      cell.append(link);
+    } else if (["failed", "incomplete"].includes(entry.status)) {
+      const button = document.createElement("button");
+      button.textContent = "重试";
+      button.onclick = () => act(async () => {
+        await request(`/api/evaluations/${encodeURIComponent(entry.id)}/retry`, {});
+        await refreshEvaluations();
+      });
+      cell.append(button);
+    }
+    return row;
+  }));
+}
+
+$("evaluation-window").addEventListener("input", () => { windowEdited = true; });
+$("evaluation-window-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(async () => {
+    const {report_seconds} = await request("/api/evaluations/window", {report_seconds: $("evaluation-window").valueAsNumber});
+    windowEdited = false;
+    $("evaluation-window").value = report_seconds;
+    await refreshEvaluations();
+    say(`本地检测窗口已设为 ${report_seconds} 秒。`);
+  });
+});
+
+function updateCleanupScope() {
+  const range = $("evaluation-cleanup-scope").value === "range";
+  const fields = $("evaluation-cleanup-range");
+  fields.hidden = fields.disabled = !range;
+  $("confirm-evaluation-cleanup").textContent = range ? "确认清理" : "确认清理全部";
+}
+
+$("open-evaluation-cleanup").onclick = () => {
+  $("evaluation-cleanup-form").reset();
+  $("evaluation-cleanup-error").hidden = true;
+  updateCleanupScope();
+  $("evaluation-cleanup").showModal();
+};
+$("evaluation-cleanup-scope").onchange = updateCleanupScope;
+$("cancel-evaluation-cleanup").onclick = () => $("evaluation-cleanup").close();
+$("evaluation-cleanup").addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+$("evaluation-cleanup-form").onsubmit = (event) => {
+  event.preventDefault();
+  const body = {scope: $("evaluation-cleanup-scope").value};
+  const error = $("evaluation-cleanup-error");
+  error.hidden = true;
+  if (body.scope === "range") {
+    body.start_s = Date.parse($("evaluation-cleanup-start").value) / 1000;
+    body.end_s = Date.parse($("evaluation-cleanup-end").value) / 1000;
+    if (!Number.isFinite(body.start_s) || !Number.isFinite(body.end_s) || body.start_s >= body.end_s) {
+      error.textContent = "请选择有效的起止时间，结束时间应晚于开始时间。";
+      error.hidden = false;
+      return;
+    }
   }
-  selectTab(initial.sensor);
-  refreshTabs().catch(() => {});
-  setInterval(() => refreshTabs().catch(() => {}), 1500);
-}).catch((e) => say(e.message, true));
+  act(async () => {
+    try {
+      const {deleted, failed} = await request("/api/evaluations/clear", body);
+      $("evaluation-cleanup").close();
+      const status = $("evaluation-cleanup-status");
+      status.textContent = `已清理 ${deleted} 条记录。${failed ? `${failed} 条归档未能删除，记录已保留。` : ""}`;
+      status.hidden = false;
+      await refreshEvaluations();
+    } catch (problem) {
+      if (!$("evaluation-cleanup").open) throw problem;
+      error.textContent = problem.message;
+      error.hidden = false;
+    }
+  });
+};
+
+$("device-picker").onchange = () => selectDevice($("device-picker").value);
+
+request("/api/devices").then((catalogue) => {
+  devices = catalogue;
+  const entries = Object.entries(devices);
+  if (!entries.length) throw new Error("没有可用的设备。");
+  options($("device-picker"), entries.map(([name, device]) => [name, device.label]));
+  for (const option of $("device-picker").options) deviceOptions.set(option.value, option);
+  selectDevice(deviceOptions.has(selected) ? selected : entries[0][0]);
+  refreshDeviceOptions().catch(() => {});
+  setInterval(() => refreshDeviceOptions().catch(() => {}), 1500);
+  setInterval(() => refreshEvaluations().catch(() => {}), 1500);
+}).catch((e) => {
+  $("device-picker").options[0].textContent = "设备加载失败";
+  say(e.message, true);
+});
