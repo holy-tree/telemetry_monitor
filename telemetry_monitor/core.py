@@ -237,7 +237,7 @@ class Simulator:
 
     def start(self, settings: Settings):
         factory = self.source_factory or SOURCES[settings.sensor]
-        options = {} if settings.sensor != "battery" or self.source_factory else {
+        options = {} if settings.sensor != "battery" else {
             key.removeprefix("battery_"): value for key, value in settings.model_dump().items()
             if key.startswith("battery_")}
         source = factory(settings.sample_rate_hz, settings.seed, **options)

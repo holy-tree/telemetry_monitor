@@ -1,26 +1,20 @@
-"""Bridge the monitor's gyroscope session to a separate Basilisk environment."""
+"""Bridge a sensor session to a separate Basilisk environment."""
 
 from collections import deque
 import json
 from pathlib import Path
 from queue import Empty, Queue
-import random
 import subprocess
 from threading import Thread
 
-from .sources import Reading
-
 WORKER = Path(__file__).resolve().parents[1] / "basilisk_runtime" / "worker.py"
+BACKEND = "内置模型 · Basilisk 2.12.2 工况"
 
 
-class BasiliskGyroscope:
-    name, channels, unit = "gyroscope", ("x", "y", "z"), "rad/s"
-    backend = "Basilisk 2.12.2"
-
-    def __init__(self, rate, seed, python):
+class BasiliskConditions:
+    def __init__(self, rate, python):
         self.process = subprocess.Popen([str(python), "-u", str(WORKER), "--rate", str(rate)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
-        self.rng = random.Random(seed)
         self.rate = rate
         self.pending = deque()
         self.responses = Queue()
@@ -52,15 +46,13 @@ class BasiliskGyroscope:
             raise OSError("Basilisk 仿真进程已退出")
         self.pending.extend(frames)
 
-    def read(self, time_s):
+    def __call__(self, time_s):
         if not self.pending:
             self.fill()
         frame = self.pending.popleft()
         if frame["seq"] != round(time_s * self.rate):
             raise ValueError("Basilisk 帧序号与采样时钟不一致")
-        reference = dict(zip(self.channels, frame["omega"], strict=True))
-        values = {ch: val + self.rng.gauss(0, 0.00003) for ch, val in reference.items()}
-        return Reading(values, reference)
+        return frame
 
     def close(self):
         if self.process.stdin is not None and not self.process.stdin.closed:
@@ -75,3 +67,32 @@ class BasiliskGyroscope:
             self.process.wait()
         self.reader.join(timeout=1)
         self.process.stdout.close()
+
+
+class BasiliskSensorSource:
+    backend = BACKEND
+
+    def __init__(self, rate, seed, *, factory, python, **options):
+        self.conditions = BasiliskConditions(rate, python)
+        try:
+            self.sensor = factory(rate, seed, conditions=self.conditions, **options)
+        except Exception:
+            self.conditions.close()
+            raise
+        self.name = self.sensor.name
+        self.channels = self.sensor.channels
+        self.unit = self.sensor.unit
+
+    @property
+    def charge_fraction(self):
+        return self.sensor.charge_fraction
+
+    @charge_fraction.setter
+    def charge_fraction(self, value):
+        self.sensor.charge_fraction = value
+
+    def read(self, time_s):
+        return self.sensor.read(time_s)
+
+    def close(self):
+        self.conditions.close()

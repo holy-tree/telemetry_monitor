@@ -5,6 +5,7 @@ const chart = new TelemetryChart($("chart"), $("point-tooltip"));
 let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
 let reconnectTimer = null;
 const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Map();
+const deviceStatuses = new Map();
 let evaluationSignature = null, windowEdited = false;
 let evaluationsEnabled = false, evaluationRefresh = 0;
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
@@ -143,7 +144,13 @@ function configurePlots(device) {
 function controls() {
   const status = state?.status;
   const running = status === "running", paused = status === "paused";
+  const statuses = [...deviceStatuses.values()];
+  const anyRunning = statuses.includes("running"), anyPaused = statuses.includes("paused");
+  const resumeAll = !anyRunning && anyPaused;
   $("start-all").disabled = busy || !deviceOptions.size;
+  $("pause-all").textContent = resumeAll ? "全部继续" : "全部暂停";
+  $("pause-all").dataset.action = resumeAll ? "resume" : "pause";
+  $("pause-all").disabled = $("stop-all").disabled = busy || !(anyRunning || anyPaused);
   $("device-picker").disabled = busy || !deviceOptions.size;
   $("evaluation-window").disabled = $("apply-evaluation-window").disabled = busy;
   $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
@@ -160,6 +167,7 @@ function controls() {
 }
 
 function updateDeviceOption(name, next) {
+  deviceStatuses.set(name, next.status);
   const option = deviceOptions.get(name);
   if (option) option.textContent = `${devices[name].label} · ${next.recording ? "录制中" : statusText[next.status]}`;
 }
@@ -346,16 +354,27 @@ $("settings").addEventListener("submit", (e) => {
     ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? state.settings[key] : $(key).valueAsNumber])),
   })));
 });
-$("start-all").onclick = () => act(async () => {
-  const sessions = await request("/api/sessions");
-  if (Object.values(sessions).some(({status}) => ["running", "paused"].includes(status)) &&
-      !window.confirm("将结束当前设备会话并为所有设备开始新运行。是否继续？")) return;
-  const batch = await request("/api/run/restart-all", {});
+function applyRunBatch(batch, message) {
   for (const [name, next] of Object.entries(batch.devices)) updateDeviceOption(name, next);
   setState(batch.devices[selected], true);
   const errors = Object.entries(batch.errors).map(([name, message]) => `${devices[name].label}：${message}`);
   if (errors.length) say(errors.join("；"), true);
-  else say("所有设备已开始新运行。");
+  else say(message);
+}
+
+$("start-all").onclick = () => act(async () => {
+  const sessions = await request("/api/sessions");
+  if (Object.values(sessions).some(({status}) => ["running", "paused"].includes(status)) &&
+      !window.confirm("将结束当前设备会话并为所有设备开始新运行。是否继续？")) return;
+  applyRunBatch(await request("/api/run/restart-all", {}), "所有设备已开始新运行。");
+});
+$("pause-all").onclick = () => act(async () => {
+  const action = $("pause-all").dataset.action;
+  const message = action === "resume" ? "已暂停的设备已全部继续运行。" : "运行中的设备已全部暂停。";
+  applyRunBatch(await request(`/api/run/all/${action}`, {}), message);
+});
+$("stop-all").onclick = () => act(async () => {
+  applyRunBatch(await request("/api/run/all/stop", {}), "运行中和已暂停的设备已全部停止。");
 });
 $("pause").onclick = () => act(async () => setState(await request(devicePath("/api/run/pause"), {})));
 $("stop").onclick = () => act(async () => setState(await request(devicePath("/api/run/stop"), {})));
@@ -515,8 +534,11 @@ function selectDevice(sensor) {
 }
 
 async function refreshDeviceOptions() {
+  if (busy) return;
   const states = await request("/api/sessions");
+  if (busy) return;
   for (const [name, next] of Object.entries(states)) if (name !== selected || !state) updateDeviceOption(name, next);
+  controls();
 }
 
 async function refreshEvaluations() {

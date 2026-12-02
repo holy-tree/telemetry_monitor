@@ -13,7 +13,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="监测和检测报告接口监听地址")
     parser.add_argument("--udp-host", help="UDP 遥测目标 IPv4 地址或主机名")
     parser.add_argument("--udp-port", type=int, default=18001, help="UDP 目标端口（默认 18001）")
-    parser.add_argument("--basilisk", action="store_true", help="用官方 Basilisk 驱动陀螺仪")
+    parser.add_argument("--basilisk", action="store_true", help="用官方 Basilisk 为六类内置模型提供工况")
     parser.add_argument("--esa-url", help="启用自动评分，例如 http://127.0.0.1:5000")
     parser.add_argument("--esa-view-url", help="主页面的 ESA 详情链接基址，默认与 --esa-url 相同")
     parser.add_argument("--run-dir", type=Path, default=Path(__file__).resolve().parents[1] / "runs")

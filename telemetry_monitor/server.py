@@ -22,9 +22,9 @@ from pydantic import BaseModel
 
 from sender_sdk import TelemetrySender
 
-from .basilisk_source import BasiliskGyroscope
+from .basilisk_source import BasiliskSensorSource
 from .core import FaultRequest, SensorName, Settings, Simulator
-from .devices import DEVICES
+from .devices import DEVICES, SOURCES
 from .experiments import DetectionReport, EvaluationCleanup, Experiments, LocalDetectorWindow, ReportCleared, ReportConflict
 from .recorder import CsvRecorder
 
@@ -184,12 +184,16 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
                 LOGGER.warning("UDP telemetry sample dropped (%s #%s): %s", row["sensor"], row["seq"], exc)
                 last_warning = now
 
-    gyro_factory = partial(BasiliskGyroscope, python=basilisk_python) if basilisk_python else None
-    if gyro_factory:
-        gyro_factory.backend = BasiliskGyroscope.backend
+    def source_for(name):
+        if basilisk_python is None:
+            return None
+        factory = partial(BasiliskSensorSource, factory=SOURCES[name], python=basilisk_python)
+        factory.backend = BasiliskSensorSource.backend
+        return factory
+
     sessions = {name: Simulator(settings.model_copy(update={
         "sensor": name, "sample_rate_hz": settings.sample_rate_hz if name == settings.sensor else device["default_rate_hz"],
-    }), CsvRecorder(folder), source_factory=gyro_factory if name == "gyroscope" else None,
+    }), CsvRecorder(folder), source_factory=source_for(name),
         sample_sink=publish if udp_target is not None or experiments else None,
         run_closed=experiments.end if experiments else None) for name, device in DEVICES.items()}
     default_sensor = settings.sensor
@@ -318,6 +322,19 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         for name, sim in sessions.items():
             try:
                 start_session(sim, sim.settings, experiment_id)
+            except HTTPException as exc:
+                errors[name] = exc.detail
+        return {"devices": {name: sim.snapshot() for name, sim in sessions.items()}, "errors": errors}
+
+    @app.post("/api/run/all/{action}")
+    async def control_all(action: Literal["pause", "resume", "stop"]):
+        eligible = {"pause": ("running",), "resume": ("paused",), "stop": ("running", "paused")}[action]
+        errors = {}
+        for name, sim in sessions.items():
+            if sim.status not in eligible:
+                continue
+            try:
+                perform({"pause": sim.pause, "resume": sim.resume, "stop": sim.stop}[action])
             except HTTPException as exc:
                 errors[name] = exc.detail
         return {"devices": {name: sim.snapshot() for name, sim in sessions.items()}, "errors": errors}

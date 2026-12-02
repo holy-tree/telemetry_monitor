@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--monitor-view-url", help="ESA 返回主工作台的地址；默认本机监测地址")
     parser.add_argument("--run-dir", type=Path, default=ROOT / "runs")
     parser.add_argument("--report-seconds", type=int, default=60)
+    parser.add_argument("--basilisk", action="store_true", help="用官方 Basilisk 为六类内置模型提供工况")
     parser.add_argument("--udp-host")
     parser.add_argument("--udp-port", type=int, default=18001)
     parser.add_argument("--external-detector", action="store_true")
@@ -61,7 +62,7 @@ def main():
         parser.error("--external-detector 需要指定 --udp-host")
 
     esa_dir = ROOT / "ESA_evaluate"
-    if not project_python(ROOT / "basilisk_runtime").is_file():
+    if args.basilisk and not project_python(ROOT / "basilisk_runtime").is_file():
         parser.error("请先执行 uv sync --project basilisk_runtime --locked")
 
     esa_url = f"http://127.0.0.1:{args.esa_port}"
@@ -69,9 +70,11 @@ def main():
     run_dir = args.run_dir.resolve()
     env = dict(os.environ, PORT=str(args.esa_port), TELEMETRY_RESULTS_DIR=str(run_dir / "results"),
                TELEMETRY_MONITOR_URL=args.monitor_view_url or (monitor_url + "/"))
-    options = ["--host", args.host, "--port", str(args.port), "--basilisk", "--esa-url", esa_url,
+    options = ["--host", args.host, "--port", str(args.port), "--esa-url", esa_url,
                "--esa-view-url", args.esa_view_url or esa_url, "--run-dir", str(run_dir),
                "--report-seconds", str(args.report_seconds)]
+    if args.basilisk:
+        options.append("--basilisk")
     if args.udp_host:
         options += ["--udp-host", args.udp_host, "--udp-port", str(args.udp_port)]
     if args.external_detector:
