@@ -4,14 +4,16 @@
 
 ## 快速开始
 
-需要 Python 3.13 和 [uv](https://docs.astral.sh/uv/)，当前项目运行环境为 Windows x64。首次在仓库根目录执行：
+需要 Python 3.12 及以上和 [uv](https://docs.astral.sh/uv/)，Windows 和 Ubuntu/Linux 均可运行。首次在仓库根目录执行：
 
-```powershell
+```bash
 uv sync
 uv run python run_system.py
 ```
 
-监测后台和 ESA 共用根目录 `.venv`，依赖统一在根目录 `pyproject.toml` 声明。Basilisk 工作进程使用 `basilisk_runtime/` 的独立环境。
+Ubuntu 24.04 如未安装 uv，可先执行 `curl -LsSf https://astral.sh/uv/install.sh | sh`；`uv sync` 会按 `pyproject.toml` 在仓库根目录创建 `.venv`，不需要系统 Python 版本为 3.13。
+
+监测后台和 ESA 共用根目录 `.venv`，依赖统一在根目录 `pyproject.toml` 声明。Basilisk 工作进程使用 `basilisk_runtime/` 的独立环境；该功能可选，不启用时不必安装。
 
 打开主工作台 <http://127.0.0.1:8000>，点 **全部开始新运行** 或启动单台设备。`run_system.py` 同时启动监测服务和仓库内的 ESA（默认端口 `5000`），默认用六类内置模型和本地验证检测器，不需要安装 Basilisk。检测器默认每累计 60 秒遥测提交一份报告，停止时也会提交剩余样本。在 **评估记录 → 本地检测窗口（秒）** 可输入 1–120 后点击 **应用**，从尚未生成报告的数据开始对所有设备生效；重启后使用启动参数 `--report-seconds` 的值（默认 60）。外部检测模式使用检测器报告给出的窗口。
 
