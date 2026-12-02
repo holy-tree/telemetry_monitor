@@ -19,6 +19,73 @@ Ubuntu 24.04 如未安装 uv，可先执行 `curl -LsSf https://astral.sh/uv/ins
 
 端口可用 `--port` 和 `--esa-port` 更改。仅使用原监测功能时可运行 `uv run -m telemetry_monitor`。
 
+## Ubuntu 服务器部署（单地址）
+
+生产环境用 Nginx 在 **8000** 端口提供统一入口：
+
+| 访问路径 | 转发到 | 内容 |
+| --- | --- | --- |
+| `/` | `127.0.0.1:8001` | 生成器、实时监测、检测和评估记录 |
+| `/esa/` | `127.0.0.1:5000` | ESA 评估器、曲线和指标 |
+
+部署文件在 [`deploy/`](deploy/)：`telemetry-monitor.service` 和 `telemetry-monitor.nginx`。监测服务只监听本机 `8001`，ESA 只监听本机 `5000`，由 Nginx 对外提供 `8000`。
+
+服务器首次部署：
+
+```bash
+cd ~/apps
+git clone https://github.com/holy-tree/telemetry_monitor.git telemetry_monitor
+cd telemetry_monitor
+
+export PATH="$HOME/.local/bin:$PATH"
+export UV_PYTHON_DOWNLOADS=never
+uv sync --locked
+uv sync --project basilisk_runtime --locked
+
+mkdir -p ~/telemetry_runs
+sudo cp deploy/telemetry-monitor.service /etc/systemd/system/telemetry-monitor.service
+sudo cp deploy/telemetry-monitor.nginx /etc/nginx/sites-available/telemetry-monitor
+sudo ln -sfn /etc/nginx/sites-available/telemetry-monitor /etc/nginx/sites-enabled/telemetry-monitor
+sudo rm -f /etc/nginx/sites-enabled/telemetry-esa
+
+# 先停旧服务，释放 8000 端口，再让 Nginx 接管
+sudo systemctl stop telemetry-monitor 2>/dev/null || true
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl daemon-reload
+sudo systemctl enable --now telemetry-monitor
+```
+
+检查：
+
+```bash
+curl -fsS http://127.0.0.1:8000/ >/dev/null && echo monitor-ok
+curl -fsS http://127.0.0.1:8000/esa/health && echo
+sudo systemctl status telemetry-monitor --no-pager
+```
+
+浏览器统一访问：
+
+```text
+http://10.110.34.83:8000/
+```
+
+评估器入口是 `http://10.110.34.83:8000/esa/`，主页面「查看详情」和 ESA「返回遥测监测」都使用相对路径，不需要写死服务器地址。服务器的局域网地址 `http://192.168.9.100:8000/` 同样可用。
+
+**本机访问不了 `10.110.34.83` 时**：这是本机 Clash/TUN 把 `10.x` 流量接管了，不是服务器问题。给 Clash 加直连规则 `IP-CIDR,10.110.34.83/32,DIRECT,no-resolve`，或直接使用 `http://192.168.9.100:8000/`。
+
+以后更新代码：先在电脑上提交并推送到 GitHub，再在服务器执行：
+
+```bash
+cd ~/apps/telemetry_monitor
+git pull --ff-only
+export PATH="$HOME/.local/bin:$PATH"
+uv sync --locked
+sudo systemctl restart telemetry-monitor
+```
+
+如果 `pyproject.toml` 或 `uv.lock` 有变化，再执行 `uv sync --project basilisk_runtime --locked`。运行数据保存在 `/home/bk/telemetry_runs`，更新和回滚不会删除。Nginx 配置只在修改 `deploy/telemetry-monitor.nginx` 后重新复制并 `sudo nginx -t && sudo systemctl reload nginx`。
+
 ## 目录结构
 
 ```text
@@ -30,6 +97,7 @@ telemetry_monitor/               # 仓库根目录
 ├── ESA_evaluate/                # ESA 评分接口、Mission 页面和仿真评估详情
 ├── sender_sdk/                  # UDP 遥测发送 SDK
 ├── a1/                          # 文件模式的 A1 自检脚本
+├── deploy/                      # 服务器 systemd 与 Nginx 配置
 ├── telemetry_monitor/           # 仿真后端、检测报告处理和主工作台
 │   ├── config.toml              # 设备默认设置
 │   ├── model/                   # 六类内置模型
@@ -134,7 +202,7 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 - 在 **评估记录 → 清理记录** 可以清理所有设备的全部评估记录，或按报告开始时间选择范围（本地时间，包含开始、不包含结束）。对应的 ESA 结果归档也会删除；原始遥测和录制文件保留。运行中的设备仍会生成新报告。
 - 主监测页和 ESA 仿真结果页都按浏览器本地时区显示时间；例如在北京时间环境下，UTC `08:44` 会显示为 `16:44`。接口和归档仍使用绝对时间（Unix 秒或 UTC）。ESA Mission 页面沿用 UTC。
 - 原始样本、会话、报告和失败记录在 `runs/telemetry.sqlite3`；每次成功评分的窗口、曲线、请求、注入记录及结果保存在 `runs/results/`。主服务与 ESA 使用同一结果目录。`--run-dir` 可为不同运行环境指定不同目录；本地归档默认持续保存，请按实验周期管理磁盘空间。
-- 默认两个网页在同一台电脑上打开。如通过局域网或反向代理访问，`--esa-view-url`、`--monitor-view-url` 可指定浏览器可达的详情和返回链接。独立运行 ESA 时支持 `TELEMETRY_RESULTS_DIR`、`TELEMETRY_MONITOR_URL` 环境变量。
+- 本地开发默认打开两个端口；服务器用上文 Nginx 部署时统一从 `8000` 访问，ESA 在 `/esa/` 下。`--esa-view-url`、`--monitor-view-url` 可指定详情和返回链接；部署文件使用相对路径 `/esa` 和 `/`，所以在 `10.110.34.83` 或局域网地址访问都能正确跳转。独立运行 ESA 时支持 `TELEMETRY_RESULTS_DIR`、`TELEMETRY_MONITOR_URL` 环境变量。
 
 ### 可复现的陀螺仪短实验
 

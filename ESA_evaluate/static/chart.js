@@ -5,6 +5,7 @@
   if(instance){instance.show();return;}
   const page = JSON.parse(document.querySelector('#page-data').textContent);
   if (!page.chart) return;
+  const BASE = document.querySelector('meta[name="app-base"]')?.content || '';
   const simulation = page.chart.kind === 'simulation';
   const localTime = window.ESATimeDisplay;
   const lifecycle=new AbortController();
@@ -424,7 +425,7 @@
     loading=true;lastWidth=Math.max(900,scroll.clientWidth-2);
     error.hidden=true;status.textContent=`正在读取 ${names.length} 个通道并计算显示数据…${simulation?'':' 首次加载真实通道可能需要数秒。'}`;
     try{
-      const response=await fetch('/api/series',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({kind:page.chart.kind || (resultToken?'result':'chart'),token:resultToken?resultToken.value:page.chart.token,channels:names,view_start:iso(range[0]),view_end:iso(range[1]),display_mode:mode.value,bandwidth_seconds:$('chart-bandwidth').value,pixel_width:lastWidth,include_checkpoints:needCheckpoints})});
+      const response=await fetch(`${BASE}/api/series`,{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({kind:page.chart.kind || (resultToken?'result':'chart'),token:resultToken?resultToken.value:page.chart.token,channels:names,view_start:iso(range[0]),view_end:iso(range[1]),display_mode:mode.value,bandwidth_seconds:$('chart-bandwidth').value,pixel_width:lastWidth,include_checkpoints:needCheckpoints})});
       const body=await response.json();if(!response.ok)throw new Error(body.error || '图表数据读取失败');if(requestId!==serial || stale)return;
       data=body;if(body.checkpoints){checkpoints=body.checkpoints;needCheckpoints=false;checkpointIndex=-1;}
       if(pinnedChannel && !names.includes(pinnedChannel))pinnedChannel=null;

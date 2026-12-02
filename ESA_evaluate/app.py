@@ -25,8 +25,22 @@ from leaderboard import IdentityError, LeaderboardError, LeaderboardStore, resol
 from exports import result_csv_rows
 
 
+class ScriptNameMiddleware:
+    """Honour the URL prefix supplied by a reverse proxy such as Nginx."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def __call__(self, environ, start_response):
+        prefix = environ.get("HTTP_X_SCRIPT_NAME", "").strip()
+        if prefix:
+            environ["SCRIPT_NAME"] = prefix.rstrip("/")
+        return self.app(environ, start_response)
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
+    app.wsgi_app = ScriptNameMiddleware(app.wsgi_app)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("ESA_SECRET_KEY") or secrets.token_hex(32),
         SETTINGS_FILE=BASE / "configs" / "settings.yaml", CONFIG_DIR=BASE / "configs",

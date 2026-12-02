@@ -1,6 +1,7 @@
 /* Form state is retained while HTML result panels are updated through fetch. */
 (() => {
   let data=JSON.parse(document.querySelector('#page-data').textContent);
+  const BASE=document.querySelector('meta[name="app-base"]')?.content||'';
   const form=document.querySelector('#evaluation-form'),rows=document.querySelector('#prediction-rows');
   const message=document.querySelector('#client-message'),identity=document.querySelector('#user-id');
   let dirty=false,busy=false,revision=0;
@@ -28,7 +29,7 @@
       if((dirty||filled||data.has_result||document.querySelector('#upload-token').value)&&!window.confirm('切换评测配置后将清空旧输入和分数，继续吗？')){select.value=select.dataset.previous;return;}
       const params=new URLSearchParams();['mission','source'].forEach(name=>params.set(name,document.querySelector('#'+name).value));
       params.set('mode',form.querySelector('[name=mode]:checked').value);if(identity.value.trim())params.set('user_id',identity.value.trim());
-      window.location.assign('/?'+params+'#protocol');
+      window.location.assign(`${BASE}/?${params}#protocol`);
     });select.dataset.previous=select.value;
   });
   document.querySelectorAll('.score-config').forEach(i=>i.addEventListener('input',()=>invalidate(true,true)));
@@ -46,7 +47,7 @@
   const initial=form.querySelector('[name=mode]:checked')||form.querySelector('[name=mode][value=csv]');initial.checked=true;showMode(initial.value);
   document.querySelector('#load-example').addEventListener('click',async()=>{
     const params=new URLSearchParams({mission:document.querySelector('#mission').value,source:document.querySelector('#source').value,version:data.version});
-    try{const response=await fetch('/example?'+params);const body=await response.json();if(!response.ok)throw new Error(body.error);rows.replaceChildren();body.rows.forEach(addRow);invalidate();message.hidden=true;}
+    try{const response=await fetch(`${BASE}/example?${params}`);const body=await response.json();if(!response.ok)throw new Error(body.error);rows.replaceChildren();body.rows.forEach(addRow);invalidate();message.hidden=true;}
     catch(error){message.textContent=error.message;message.hidden=false;}
   });
   window.addEventListener('esa:page-updated',event=>{data=event.detail.data;dirty=false;document.querySelector('#stale-notice').hidden=true;message.hidden=true;});

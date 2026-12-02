@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="app-base" content="{{ request.script_root }}">
   <title>ESA · 异常检测评测台</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='chart.css') }}">
@@ -105,7 +105,7 @@
     <div class="summary-grid"><div><b>{{ report.raw_count }}</b><span>原始记录</span></div><div><b>{{ report.valid_count }}</b><span>有效记录（含重复）</span></div><div><b>{{ report.duplicate_count }}</b><span>完全重复 / 已去重</span></div><div><b>{{ report.channel_count }}</b><span>涉及通道</span></div></div>
     <p class="muted">预测时间覆盖：{{ report.coverage|join(' → ') if report.coverage else '无有效预测' }}。覆盖范围不会改变固定评测窗口。</p>
     {% for warning in report.warnings %}<p class="alert warning">{{ warning }}</p>{% endfor %}
-    {% if report.errors %}<div class="alert error"><strong>请修正以下错误后重新提交：</strong><ul>{% for e in report.errors %}<li>{% if e.line == 0 %}{{ '整体输入' if mode == 'manual' else '文件' }}{% else %}{{ 'JSON 记录' if mode == 'json' else ('CSV 行' if mode == 'csv' else '输入行') }} {{ e.line }}{% endif %}：{{ e.message }}</li>{% endfor %}</ul></div><form method="post" action="/download/errors"><input type="hidden" name="token" value="{{ errors_token }}"><button class="secondary">下载错误明细 CSV</button></form>{% endif %}
+    {% if report.errors %}<div class="alert error"><strong>请修正以下错误后重新提交：</strong><ul>{% for e in report.errors %}<li>{% if e.line == 0 %}{{ '整体输入' if mode == 'manual' else '文件' }}{% else %}{{ 'JSON 记录' if mode == 'json' else ('CSV 行' if mode == 'csv' else '输入行') }} {{ e.line }}{% endif %}：{{ e.message }}</li>{% endfor %}</ul></div><form method="post" action="{{ url_for('download', kind='errors') }}"><input type="hidden" name="token" value="{{ errors_token }}"><button class="secondary">下载错误明细 CSV</button></form>{% endif %}
     <details {{ 'open' if report.errors }}><summary>记录预览（最多 100 条）</summary><div class="table-wrap"><table><thead><tr><th>{{ '记录序号' if mode == 'json' else '行号' }}</th><th>通道</th><th>开始</th><th>结束</th><th>校验</th></tr></thead><tbody>{% for r in report.preview %}<tr class="{{ 'invalid-row' if r.errors }}"><td>{{ r.line }}</td><td>{{ r.channel }}</td><td>{{ r.starttime }}</td><td>{{ r.endtime }}</td><td>{{ r.errors|join('；') if r.errors else '有效' }}</td></tr>{% endfor %}</tbody></table></div></details>
   </section>{% endif %}
   <div class="module-empty" data-module-empty {{ 'hidden' if report }}><p>尚未校验预测文件。</p><button type="button" class="secondary" data-module-link="submit">前往提交预测</button></div>
@@ -135,7 +135,7 @@
     <p class="muted">去重后的真实事件 ID 为 {{ result.metrics.unique_event_count }} 个。同一事件影响多个通道时分别计数；以上计数是各通道合计，不是宏平均分数。</p>
     <details><summary>总体 P_event、TNR、平均分母和完整配置</summary><p>P_event 宏平均 = {{ result.metrics.p_event|score }}（{{ result.aggregation.valid_channel_counts.p_event }} 个通道） · TNR 宏平均 = {{ result.metrics.tnr|score }}（{{ result.aggregation.valid_channel_counts.tnr }} 个通道）</p><p class="muted">总体修正精确率是各通道 P_event × TNR 的均值，不能用两个总体均值相乘代替；总体 F0.5 也不能用总体精确率、召回率重新计算。</p><p>各通道正常时长合计 {{ result.metrics.nominal_seconds }} 通道·秒 · 正常时间误报覆盖合计 {{ result.metrics.false_positive_seconds }} 通道·秒</p><pre>{{ result.aggregation|tojson(indent=2) }}</pre><pre>{{ result.config|tojson(indent=2) }}</pre></details>
     <details><summary>各通道内部合并后的预测区间（{{ result.predictions|length }} 个）</summary><div class="table-wrap"><table><thead><tr><th>通道</th><th>开始 · {{ '本地时间' if simulation else 'UTC' }}</th><th>结束 · {{ '本地时间' if simulation else 'UTC' }}</th><th>端点</th><th>状态</th></tr></thead><tbody>{% for p in result.predictions %}<tr><td>{{ p.channel }}</td><td>{{ display_time(p.interval|interval_time('start'), simulation) }}</td><td>{{ display_time(p.interval|interval_time('end'), simulation) }}</td><td>{{ '[点]' if p.interval.point else ('闭区间' if p.interval.right_closed else '[start,end)') }}</td><td>{{ '命中该通道目标事件' if p.matched_selected else ('误报' if p.false_positive else '与该通道未选类别相交，不计事件误报') }}</td></tr>{% endfor %}</tbody></table></div></details>
-    <div class="toolbar downloads">{% if simulation %}<a href="{{ url_for('simulations.data', evaluation_id=simulation.id) }}">查看归档 JSON</a>{% else %}<form method="post" action="/download/csv"><input type="hidden" id="result-token" name="token" value="{{ result_token }}"><button class="primary">下载评测结果 CSV</button></form>{% endif %}</div>
+    <div class="toolbar downloads">{% if simulation %}<a href="{{ url_for('simulations.data', evaluation_id=simulation.id) }}">查看归档 JSON</a>{% else %}<form method="post" action="{{ url_for('download', kind='csv') }}"><input type="hidden" id="result-token" name="token" value="{{ result_token }}"><button class="primary">下载评测结果 CSV</button></form>{% endif %}</div>
   </section>{% endif %}
   <div class="module-empty" data-module-empty {{ 'hidden' if result }}><p>尚未生成评测结果。</p><button type="button" class="secondary" data-module-link="submit">前往提交预测</button></div>
   </div>

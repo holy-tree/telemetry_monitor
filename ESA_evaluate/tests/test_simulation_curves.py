@@ -41,6 +41,18 @@ def test_archive_opens_in_existing_workbench_and_legacy_link_redirects(client, t
     assert client.get("/?evaluation_id=missing").status_code == 404
 
 
+def test_reverse_proxy_prefix_is_used_for_links_and_redirects(client, tmp_path):
+    save_archive(client, tmp_path)
+    headers = {"X-Script-Name": "/esa"}
+    page = client.get("/", headers=headers)
+    html = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert 'name="app-base" content="/esa"' in html
+    assert 'href="/esa/static/style.css"' in html
+    redirect = client.get(f"/simulation-results/{EVALUATION_ID}", headers=headers)
+    assert redirect.headers["Location"] == f"/esa/?evaluation_id={EVALUATION_ID}#curves"
+
+
 def test_archived_curves_support_channels_gaps_and_prediction_navigation(client, tmp_path):
     saved = save_archive(client, tmp_path)
     archive = client.get(f"/simulation-results/{EVALUATION_ID}/data")

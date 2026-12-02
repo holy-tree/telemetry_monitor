@@ -2,13 +2,14 @@
 (() => {
   const names=[...document.querySelectorAll('[data-module-target]')].map(button=>button.dataset.moduleTarget);
   const $=id=>document.getElementById(id);
+  const BASE=document.querySelector('meta[name="app-base"]')?.content||'';
   const positions=new Map();
   const sensorLabels=new Map(Object.entries({gyroscope:'陀螺仪',accelerometer:'加速度计',magnetometer:'磁力计',
                                             star_tracker:'星敏感器',sun_sensor:'太阳敏感器',battery:'锂电池'}));
   let active=null, booted=false, chartStale=false;
   function page(){return JSON.parse($('page-data').textContent);}
   function status(text,isError=false){const box=$('workspace-status');box.textContent=text;box.hidden=!text;box.classList.toggle('is-error',isError);}
-  function simulationUrl(id){return '/?'+new URLSearchParams({evaluation_id:id})+'#curves';}
+  function simulationUrl(id){return `${BASE}/?${new URLSearchParams({evaluation_id:id})}#curves`;}
   async function loadSimulations(openLatest){
     const picker=$('simulation-picker');
     if(!picker || picker.dataset.loading)return;

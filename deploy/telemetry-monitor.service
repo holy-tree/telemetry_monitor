@@ -1,0 +1,22 @@
+[Unit]
+Description=Telemetry Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bk
+Group=bk
+WorkingDirectory=/home/bk/apps/telemetry_monitor
+Environment=PATH=/home/bk/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=UV_PYTHON_DOWNLOADS=never
+Environment=UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
+ExecStart=/home/bk/.local/bin/uv run --frozen python run_system.py --basilisk --host 127.0.0.1 --port 8001 --esa-url http://127.0.0.1:5000 --esa-view-url /esa --monitor-view-url / --run-dir /home/bk/telemetry_runs
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

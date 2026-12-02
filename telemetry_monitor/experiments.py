@@ -237,7 +237,7 @@ class Experiments:
     def list(self, sensor=None):
         where, params = ("WHERE s.sensor=?", (sensor,)) if sensor else ("", ())
         rows = self.db.execute(f"SELECT r.*, s.sensor FROM reports r JOIN sessions s ON r.session_id=s.id {where} "
-                               "ORDER BY r.submitted DESC LIMIT 50", params)
+                               "ORDER BY r.submitted DESC, r.rowid DESC LIMIT 50", params)
         return [self.public(row) for row in rows]
 
     async def clear(self, config):
