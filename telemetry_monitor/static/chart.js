@@ -10,7 +10,8 @@ class TelemetryChart {
     this.colors = {x: color("axis-x"), y: color("axis-y"), z: color("axis-z"),
       ink: color("muted"), grid: color("grid"), edge: color("line"),
       fault: color("fault"), faultDash: color("fault-dash"), faultFill: color("fault-fill"),
-      faultHatch: color("fault-hatch"), paper: color("surface")};
+      faultHatch: color("fault-hatch"), predictionFill: color("prediction-fill"),
+      predictionHatch: color("prediction-hatch"), paper: color("surface")};
     this.palette = [this.colors.x, this.colors.y, this.colors.z, "#7651a0", "#266f9c", "#63732a", "#8b547d", "#506279"];
     this.frame = null;
   }
@@ -65,7 +66,7 @@ class TelemetryChart {
     return merged;
   }
 
-  draw({left, right, bounds, points, axes, metadata = {}, message, unit, samplePeriod}) {
+  draw({left, right, bounds, points, axes, metadata = {}, message, unit, samplePeriod, predictions = []}) {
     const {canvas, ctx, colors} = this;
     const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
     this.hideTooltip();
@@ -83,7 +84,7 @@ class TelemetryChart {
     if (x1 <= x0 || y1 <= y0) { this.frame = null; return; }
     const px = (t) => x0 + (t - left) * (x1 - x0) / (right - left);
     const py = (v) => y1 - (v - lo) * (y1 - y0) / (hi - lo);
-    const frame = {left, right, lo, hi, x0, x1, y0, y1, px, py, points, axes, w, h, unit, metadata};
+    const frame = {left, right, lo, hi, x0, x1, y0, y1, px, py, points, axes, w, h, unit, metadata, predictions};
     this.frame = frame;
 
     ctx.fillStyle = colors.ink;
@@ -129,16 +130,8 @@ class TelemetryChart {
     }
     const areas = TelemetryChart.ranges(faults, frame);
     ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
-    if (areas.length) {
-      this.clipRanges(areas);
-      ctx.fillStyle = colors.faultFill;
-      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.strokeStyle = colors.faultHatch; ctx.lineWidth = 0.85; ctx.beginPath();
-      for (let x = x0 - (y1 - y0); x < x1; x += 8) {
-        ctx.moveTo(x, y1); ctx.lineTo(x + y1 - y0, y0);
-      }
-      ctx.stroke(); ctx.restore();
-    }
+    this.shadeRanges(areas, colors.faultFill, colors.faultHatch);
+    this.shadeRanges(TelemetryChart.ranges(predictions, frame), colors.predictionFill, colors.predictionHatch, true);
     const showPoints = (x1 - x0) / (right - left) * samplePeriod >= 11;
     for (const [index, axis] of axes.entries()) {
       const color = this.seriesColor(axis, metadata[axis]?.index ?? index);
@@ -178,6 +171,20 @@ class TelemetryChart {
     ctx.save(); ctx.beginPath();
     for (const [a, b] of areas) ctx.rect(a, y0, b - a, y1 - y0);
     ctx.clip();
+  }
+
+  shadeRanges(areas, fill, hatch, reverse = false) {
+    if (!areas.length) return;
+    const {ctx, frame: {x0, x1, y0, y1}} = this;
+    const height = y1 - y0;
+    this.clipRanges(areas);
+    ctx.fillStyle = fill;
+    ctx.fillRect(x0, y0, x1 - x0, height);
+    ctx.strokeStyle = hatch; ctx.lineWidth = 0.85; ctx.beginPath();
+    for (let x = x0 - height; x < x1; x += 8) {
+      ctx.moveTo(x, reverse ? y0 : y1); ctx.lineTo(x + height, reverse ? y1 : y0);
+    }
+    ctx.stroke(); ctx.restore();
   }
 
   traces(points, axis) {
@@ -265,17 +272,30 @@ class TelemetryChart {
         if (distance < best) { best = distance; nearest = {row, axis, x, y}; }
       }
     }
-    if (!nearest) return;
-    const {row, axis, x, y} = nearest;
-    const flags = row.faults.filter((fault) => fault.effective !== false && TelemetryChart.affects(fault, axis));
-    this.dot(x, y, 4.2, flags.length ? this.colors.fault : this.seriesColor(axis, f.metadata[axis]?.index ?? f.axes.indexOf(axis)), true);
-    this.tooltip.querySelector("strong").textContent = f.metadata[axis]?.label ?? axis;
-    this.tooltip.querySelector("output").textContent = `${row.values[axis].toFixed(7)}${f.unit === "1" ? "" : ` ${f.unit}`}`;
-    this.tooltip.querySelector("small").textContent = `t = ${TelemetryChart.timeLabel(row.t_s, f.right - f.left)} · #${row.seq}` +
-      (row.context?.model_time_s == null ? "" : ` · 模型 ${row.context.model_time_s.toFixed(1)} s`);
-    const fault = this.tooltip.querySelector("em");
+    const time = f.left + (p.x - f.x0) * (f.right - f.left) / (f.x1 - f.x0);
+    const inBand = ({start_s, end_s}, t) => start_s <= t && t < end_s;
+    const predictions = f.predictions.filter((item) => inBand(item, time) ||
+      (nearest && item.channel === nearest.axis && inBand(item, nearest.row.t_s)));
+    if (!nearest && !predictions.length) return;
+    const {x, y} = nearest ?? p;
+    const label = (axis) => f.metadata[axis]?.label ?? axis;
+    const clock = (t) => TelemetryChart.timeLabel(t, 0);
+    const {row, axis} = nearest ?? {};
+    const flags = row ? row.faults.filter((fault) => fault.effective !== false && TelemetryChart.affects(fault, axis)) : [];
+    if (row) this.dot(x, y, 4.2, flags.length ? this.colors.fault : this.seriesColor(axis, f.metadata[axis]?.index ?? f.axes.indexOf(axis)), true);
+    this.tooltip.querySelector("strong").textContent = row ? label(axis) : "Agent 预测区间";
+    const output = this.tooltip.querySelector("output");
+    output.hidden = !row;
+    if (row) output.textContent = `${row.values[axis].toFixed(7)}${f.unit === "1" ? "" : ` ${f.unit}`}`;
+    this.tooltip.querySelector("small").textContent = row ? `t = ${clock(row.t_s)} · #${row.seq}` +
+      (row.context?.model_time_s == null ? "" : ` · 模型 ${row.context.model_time_s.toFixed(1)} s`) : `t = ${clock(time)}`;
+    const fault = this.tooltip.querySelector(".fault-note");
     fault.textContent = [...new Set(flags.map((item) => kinds[item.kind] || item.kind))].join(" / ");
     fault.hidden = !flags.length;
+    const prediction = this.tooltip.querySelector(".prediction-note");
+    prediction.textContent = predictions.map(({channel, start_s, end_s, open}) =>
+      `${label(channel)} · ${clock(start_s)} → ${open ? "进行中" : clock(end_s)}`).join("\n");
+    prediction.hidden = !predictions.length;
     this.tooltip.hidden = false;
     const {offsetWidth: w, offsetHeight: h} = this.tooltip;
     this.tooltip.style.left = `${Math.max(4, x + w + 16 < f.w ? x + 13 : x - w - 13)}px`;

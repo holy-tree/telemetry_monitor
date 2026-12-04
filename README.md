@@ -166,7 +166,7 @@ uv run python run_system.py --basilisk
 
 ## 对外发送遥测（UDP）
 
-板卡或检测 Agent 的实时遥测使用 [sender_sdk UDP v1](sender_sdk/README.md)。目标 IP 和端口按接收端配置填写：
+固定端口的板卡接收器使用 [sender_sdk UDP v1](sender_sdk/README.md)。目标 IP 和端口按接收端配置填写；Detector Agent 请使用下方的 **Agent 仿真任务**，发送端口由任务返回：
 
 ```powershell
 uv run python run_system.py --udp-host 192.168.5.8 --udp-port 18001 --external-detector --host 0.0.0.0
@@ -181,7 +181,7 @@ curl.exe -fsS -X POST 'http://127.0.0.1:8000/api/run/restart-all'
 - 每条新样本直接入 SDK 队列，默认按 20 毫秒合包，每个 UDP 数据报最多 1200 字节。发送实时数据无需建立 SSH 隧道。
 - `device_id` 和兼容字段 `run_id` 使用设备名（例如 `gyroscope`），`session_id` 对应本轮录制 CSV 的 `run_id`。`seq` 按设备、按轮计数，`t_s` 保留仿真的 Unix 秒时间戳。
 - 发送样本包含故障作用后的读数，不附带真值或检测标签。暂停不再产生新样本；已入队的样本仍会发送。UDP 没有接收确认；队列满时跳过该条并记录告警，不阻塞仿真。
-- 不填写 `--udp-host` 时不对外发包，`--udp-port` 的默认值为 `18001`。
+- 固定目标发送需填写 `--udp-host`，`--udp-port` 的默认值为 `18001`。
 
 ## 本地调试接口
 
@@ -196,6 +196,20 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 - 无需网页也可以 `POST /api/run?sensor=accelerometer` 开始，用 `POST /api/faults?sensor=accelerometer` 手动注入。`GET /api/sessions` 查看所有设备的运行和录制状态。请求格式见 <http://127.0.0.1:8000/docs>。
 
 ## 检测报告与自动评估
+
+### 本地联调 Detector Agent
+
+在项目根目录启动工作台。如 Agent 要求鉴权，先在启动终端设置 `DETECTOR_AGENT_TOKEN`：
+
+```powershell
+uv run python run_system.py --agent-url http://192.168.5.8:8100
+```
+
+1. 打开 <http://127.0.0.1:8000/>，在 **Agent 仿真任务** 勾选对方已配置的设备（先试陀螺仪），填写时长（`1800` 秒即半小时，最多 `3600` 秒），点 **开始仿真**。当前查看设备使用表单里的运行设置，其他设备使用各自上次的设置或默认值。
+2. 主服务通过 HTTP `8100` 创建任务，等 `ready` 后才向 `udp_endpoint` 发送遥测。页面会显示发送帧数、实时 CPU、内存、吞吐、P95 延迟及告警。曲线上红色斜线表示故障真值，绿色斜线表示 Agent 预测；告警打开时绿色区间暂时跟随最新遥测，关闭后固定结束时间。悬停可查看通道和起止时间。CPU 和内存来自远端检测子进程。
+3. 到时间或点击 **结束并评估**，主服务排空发送队列并通知 Agent 收尾。确认每台设备的收帧和处理计数、拉完结果后，ESA 对整轮公共时间窗口评分一次，页面显示 F0.5、召回率和检出／漏报／误报，并链接到 ESA 详情。无法确认输入或结果完整时显示失败原因。
+
+默认每秒按游标拉取 Agent 的 `/results`，本地无需开放回调端口。生产环境可额外配置 `--agent-callback-url http://192.168.9.100:8000/api/agent/results`；双方必须设置相同的 `DETECTOR_CALLBACK_TOKEN`，并确认 Agent 能访问该地址。约定固定 UDP 端口时可传 `--agent-udp-port`。正常部署需要从生成器服务器访问 Agent 的 HTTP `8100` 和任务 UDP 端口。
 
 ### 替换检测算法
 

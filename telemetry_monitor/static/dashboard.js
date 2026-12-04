@@ -8,6 +8,9 @@ const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Ma
 const deviceStatuses = new Map();
 let evaluationSignature = null, windowEdited = false;
 let evaluationsEnabled = false, evaluationRefresh = 0;
+let agent = {enabled: false, active: false, episode: null}, agentRefresh = 0;
+const agentPhases = {preparing: "等待 Agent 就绪", sending: "发送遥测中", finishing: "等待 Agent 结果",
+  scoring: "ESA 评分中", completed: "评估完成", failed: "联调失败"};
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
 const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
 const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
@@ -111,7 +114,7 @@ function configurePlots(device) {
     const group = device.groups[i], title = plot.canvas.closest(".plot-stage").querySelector(".group-label");
     title.textContent = group.label;
     title.hidden = plots.length < 2;
-    plot.canvas.setAttribute("aria-label", `${group.label}的遥测曲线与异常区间`);
+    plot.canvas.setAttribute("aria-label", `${group.label}的遥测曲线、故障真值与预测区间`);
     resizeObserver.observe(plot.canvas);
     for (const [j, channel] of group.channels.entries()) {
       const item = document.createElement("button");
@@ -137,7 +140,11 @@ function configurePlots(device) {
     }
   });
   const warning = document.createElement("span");
-  warning.className = "fault"; warning.textContent = "异常通道"; legend.append(warning);
+  warning.className = "fault"; warning.textContent = "故障真值";
+  const prediction = document.createElement("span");
+  prediction.id = "prediction-legend";
+  prediction.className = "prediction"; prediction.textContent = "Agent 预测"; prediction.hidden = true;
+  legend.append(warning, prediction);
   $("plot-title").textContent = device.title;
 }
 
@@ -147,7 +154,15 @@ function controls() {
   const statuses = [...deviceStatuses.values()];
   const anyRunning = statuses.includes("running"), anyPaused = statuses.includes("paused");
   const resumeAll = !anyRunning && anyPaused;
-  $("start-all").disabled = busy || !deviceOptions.size;
+  const agentOwnsDevice = agent.active && agent.episode?.sensors.includes(selected);
+  const chosen = selectedAgentDevices();
+  $("agent-start").disabled = !agent.enabled || busy || agent.active || !chosen.length || chosen.some((sensor) => {
+    const value = sensor === selected && state ? state.status : deviceStatuses.get(sensor);
+    return value == null || ["running", "paused"].includes(value);
+  });
+  $("agent-duration").disabled = $("agent-devices").disabled = busy || agent.active;
+  $("agent-stop").disabled = busy || !agent.active || agent.episode?.phase !== "sending";
+  $("start-all").disabled = busy || !deviceOptions.size || agent.active;
   $("pause-all").textContent = resumeAll ? "全部继续" : "全部暂停";
   $("pause-all").dataset.action = resumeAll ? "resume" : "pause";
   $("pause-all").disabled = $("stop-all").disabled = busy || !(anyRunning || anyPaused);
@@ -155,10 +170,11 @@ function controls() {
   $("evaluation-window").disabled = $("apply-evaluation-window").disabled = busy;
   $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
   $("confirm-evaluation-cleanup").disabled = $("cancel-evaluation-cleanup").disabled = busy;
-  $("start").disabled = busy || !state || running;
+  $("start").disabled = busy || !state || running || agentOwnsDevice;
   $("start").textContent = paused ? "继续" : "开始";
-  $("pause").disabled = busy || !running;
+  $("pause").disabled = busy || !running || agentOwnsDevice;
   $("stop").disabled = busy || !(running || paused);
+  $("stop").textContent = agentOwnsDevice ? "停止并评分" : "停止";
   $("trigger").disabled = busy || !running;
   $("record").disabled = busy || state?.settings.record_mode !== "selective" || !(running || (paused && state.recording));
   $("record").textContent = state?.recording ? "结束录制" : "开始录制";
@@ -191,7 +207,7 @@ function setState(next, requestFiles = false) {
   }
   state = next;
   if (first) {
-    const s = next.settings;
+    const s = next.next_settings ?? next.settings;
     $("rate").value = s.sample_rate_hz; $("window").value = s.window_s;
     $("auto").value = s.auto_mode; $("interval").value = s.interval_s;
     $("gap").value = s.max_gap_s; $("mode").value = s.record_mode;
@@ -305,8 +321,10 @@ function draw() {
   $("view-mode").classList.toggle("following", live);
   $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${clockTime(left)} – ${clockTime(right)} · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
   const hits = latest?.detected_axes ?? [];
-  $("detector").textContent = latest ? `示例检测器（最新帧）：${hits.length ? hits.map((key) => channelLabel(device, key)).join("、") + " 异常" : "无异常"}` : "示例检测器：等待数据";
-  $("detector").classList.toggle("hit", hits.length > 0);
+  const agentRun = runId && runId === agent.episode?.session_ids?.[selected];
+  $("detector").textContent = agentRun ? `检测 Agent：${agentPhases[agent.episode.phase]}` : latest ?
+    `示例检测器（最新帧）：${hits.length ? hits.map((key) => channelLabel(device, key)).join("、") + " 异常" : "无异常"}` : "示例检测器：等待数据";
+  $("detector").classList.toggle("hit", !agentRun && hits.length > 0);
   const ctx = latest?.context;
   const contextText = ctx?.measurement_status ? ({valid: "姿态有效", blinded: "正常遮盲 · 读数缺测", dropout: "异常掉帧 · 读数缺测"}[ctx.measurement_status]) :
     ctx && "eclipse" in ctx ? `${ctx.eclipse ? "地影" : "日照"}` + ("model_time_s" in ctx ? ` · 电池模型时间 ${ctx.model_time_s.toFixed(1)} s · ${state.settings.battery_speed}×` : "") :
@@ -316,9 +334,13 @@ function draw() {
   const loading = needsPlayback(left, right);
   if (loading) loadPlayback();
   const dt = 1 / (state?.settings.sample_rate_hz ?? 10);
+  const predictions = agentRun ? (agent.episode.prediction_intervals?.[selected] ?? []).map((interval) => ({
+    ...interval, open: interval.end_s == null, end_s: interval.end_s ?? (latest ? latest.t_s + dt : interval.start_s),
+  })).filter(({start_s, end_s}) => start_s < right && end_s > left && start_s < end_s) : [];
   const visible = (rows) => rows.slice(lowerBound(left - dt - 1e-8, rows), lowerBound(right + dt + 1e-8, rows));
   const points = [...visible(playbackPage?.rows ?? []).filter((s) => s.seq < (samples[0]?.seq ?? Infinity)), ...visible(samples)];
   if (!device) return;
+  $("prediction-legend").hidden = !agentRun;
   const kinds = Object.fromEntries(Object.entries(device.faults).map(([key, rule]) => [key, rule.label]));
   plots.forEach((plot, i) => {
     const group = device.groups[i];
@@ -327,6 +349,7 @@ function draw() {
     const message = !axes.length ? "曲线已隐藏，点击图例恢复" : latest ?
       (loading && !points.length ? "正在读取历史数据…" : "") : "点击「开始」或「全部开始新运行」";
     plot.draw({left, right, points, axes, metadata, message, unit: group.channels[0].unit, samplePeriod: dt,
+      predictions: predictions.filter(({channel}) => axes.includes(channel)),
       bounds: yViews.get(plot) ?? TelemetryChart.bounds(points, axes, left, right)});
     if (!drag && pointer?.plot === plot) plot.hover(pointer, kinds);
   });
@@ -339,20 +362,88 @@ async function act(operation) {
   finally { busy = false; controls(); }
 }
 
+function setAgent(next) {
+  const prior = agent.episode;
+  agent = next;
+  $("agent-panel").hidden = !next.enabled;
+  const episode = next.episode;
+  $("agent-phase").textContent = agentPhases[episode?.phase] ?? "就绪";
+  const endpoint = episode?.udp_endpoint;
+  const sampleText = episode ? `已发送 ${episode.samples}/${episode.target_samples} 帧` : "";
+  const caption = episode ? [episode.sensors.map((sensor) => devices[sensor]?.label ?? sensor).join("、"),
+    episode.evaluated_seconds == null ? `计划 ${episode.duration} 秒` : `评估 ${Number(episode.evaluated_seconds.toFixed(2))} 秒`, sampleText,
+    endpoint && `${endpoint.host}:${endpoint.port}`,
+    episode.live_error && "暂时无法获取实时指标，正在重试"].filter(Boolean).join(" · ") : "";
+  const message = episode?.error || caption || "选定设备后开始仿真，到时自动结束并评分。";
+  if ($("agent-progress").textContent !== message) $("agent-progress").textContent = message;
+  $("agent-progress").classList.toggle("error", Boolean(episode?.error));
+  $("agent-result").hidden = !episode?.evaluation_url;
+  if (episode?.evaluation_url) $("agent-result").href = episode.evaluation_url;
+  else $("agent-result").removeAttribute("href");
+  const metric = episode?.metrics;
+  const format = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : "—";
+  $("agent-metrics").hidden = !metric;
+  if (metric) $("agent-metrics").textContent = `${metric.final ? "最终性能" : "实时性能"}：CPU ${format(metric.cpu_percent)}% · 峰值内存 ${format(metric.peak_rss_mib)} MiB · 吞吐量 ${format(metric.channel_points_per_second)} 通道点/秒 · 单点 P95 ${format(metric.point_processing_ms?.p95, 2)} ms`;
+  $("agent-alert").hidden = !episode || !["sending", "finishing", "scoring", "completed"].includes(episode.phase);
+  if (episode) $("agent-alert").textContent = `Agent 告警：${episode.alert_count ?? 0} 条` +
+    (episode.latest_alert ? ` · 最近 ${episode.latest_alert.channel}（${episode.latest_alert.kind === "closed" ? "已关闭" : "打开"}）` : "");
+  const score = episode?.score;
+  $("agent-score").hidden = !score;
+  if (score) $("agent-score").textContent = `整轮评分：F0.5 ${format(score.f0_5, 3)} · 召回率 ${format(score.recall, 3)} · 检出 ${score.detected_count} · 漏报 ${score.missed_count} · 误报 ${score.false_positive_count}`;
+  if (episode?.phase === "completed" && (prior?.phase !== "completed" || prior.evaluation_id !== episode.evaluation_id)) {
+    refreshEvaluations().catch(() => {});
+  }
+  controls(); scheduleDraw();
+}
+
+function selectedAgentDevices() {
+  return Array.from($("agent-device-list").querySelectorAll("input:checked"), (input) => input.value);
+}
+
+function runSettings() {
+  const settings = state.next_settings ?? state.settings;
+  return {...settings, sensor: selected,
+    sample_rate_hz: $("rate").valueAsNumber, window_s: $("window").valueAsNumber,
+    auto_mode: $("auto").value, interval_s: $("interval").valueAsNumber || settings.interval_s,
+    max_gap_s: $("gap").valueAsNumber || settings.max_gap_s, record_mode: $("mode").value,
+    ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? settings[key] : $(key).valueAsNumber]))};
+}
+
+async function refreshAgent() {
+  if (busy) return;
+  const serial = ++agentRefresh;
+  const next = await request("/api/agent");
+  if (serial === agentRefresh && !busy) setAgent(next);
+}
+
+$("agent-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (busy || $("agent-start").disabled) return;
+  const sensors = selectedAgentDevices();
+  let settings = null;
+  if (sensors.includes(selected) && state) {
+    if (!$("settings").reportValidity()) return;
+    settings = runSettings();
+  } else selectDevice(sensors[0]);
+  act(async () => {
+    agentRefresh++;
+    setAgent(await request("/api/agent/run", {sensors, settings, duration: $("agent-duration").valueAsNumber}));
+  });
+});
+$("agent-device-list").addEventListener("change", controls);
+$("agent-stop").onclick = () => act(async () => {
+  agentRefresh++;
+  setAgent(await request("/api/agent/stop", {}));
+});
+
 $("settings").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (!state || state.status === "running") return;
+  if (!state || state.status === "running" || (agent.active && agent.episode?.sensors.includes(selected))) return;
   if (state.status === "paused") {
     act(async () => setState(await request(devicePath("/api/run/resume"), {})));
     return;
   }
-  act(async () => setState(await request(devicePath("/api/run"), {...state.settings,
-    sensor: selected,
-    sample_rate_hz: $("rate").valueAsNumber, window_s: $("window").valueAsNumber,
-    auto_mode: $("auto").value, interval_s: $("interval").valueAsNumber || state.settings.interval_s,
-    max_gap_s: $("gap").valueAsNumber || state.settings.max_gap_s, record_mode: $("mode").value,
-    ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? state.settings[key] : $(key).valueAsNumber])),
-  })));
+  act(async () => setState(await request(devicePath("/api/run"), runSettings())));
 });
 function applyRunBatch(batch, message) {
   for (const [name, next] of Object.entries(batch.devices)) updateDeviceOption(name, next);
@@ -647,10 +738,18 @@ request("/api/devices").then((catalogue) => {
   devices = catalogue;
   const entries = Object.entries(devices);
   if (!entries.length) throw new Error("没有可用的设备。");
+  for (const [sensor, device] of entries) {
+    const label = document.createElement("label"), input = document.createElement("input");
+    input.type = "checkbox"; input.value = sensor; input.checked = sensor === "gyroscope";
+    label.append(input, ` ${device.label}`);
+    $("agent-device-list").append(label);
+  }
   options($("device-picker"), entries.map(([name, device]) => [name, device.label]));
   for (const option of $("device-picker").options) deviceOptions.set(option.value, option);
   selectDevice(deviceOptions.has(selected) ? selected : entries[0][0]);
   refreshDeviceOptions().catch(() => {});
+  refreshAgent().catch(() => {});
+  setInterval(() => refreshAgent().catch(() => {}), 1000);
   setInterval(() => refreshDeviceOptions().catch(() => {}), 1500);
   setInterval(() => refreshEvaluations().catch(() => {}), 1500);
 }).catch((e) => {

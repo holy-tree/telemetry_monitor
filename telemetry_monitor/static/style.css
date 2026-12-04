@@ -19,6 +19,9 @@
   --fault-dash: #d68899;
   --fault-fill: #fcf1f4;
   --fault-hatch: #e9b7c2;
+  --prediction: #087765;
+  --prediction-fill: #16a08516;
+  --prediction-hatch: #16a085a6;
   background: var(--page);
   color: var(--ink);
 }
@@ -49,7 +52,12 @@ p { margin: 0; color: var(--muted); line-height: 1.5; }
 .legend .legend-channel { min-height: 30px; padding: .2rem .46rem; font-size: inherit; border-color: transparent; }
 .legend .legend-channel:hover { background: var(--panel); }
 .legend .legend-channel[aria-pressed="false"] { opacity: .55; text-decoration: line-through; }
-.legend .fault { padding: .2rem .46rem; }
+.legend .fault, .legend .prediction { padding: .2rem .46rem; }
+.legend .prediction { color: var(--prediction); }
+.legend .prediction::before {
+  height: .65rem;
+  background: repeating-linear-gradient(135deg, var(--prediction-hatch) 0 1px, transparent 1px 4px), var(--prediction-fill);
+}
 .x { color: var(--axis-x); }
 .y { color: var(--axis-y); }
 .z { color: var(--axis-z); }
@@ -75,6 +83,7 @@ legend { font-size: .8rem; color: var(--muted); }
 }
 .point-tooltip output, .point-tooltip small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .point-tooltip em { color: var(--fault); font-style: normal; }
+.point-tooltip .prediction-note { color: var(--prediction); white-space: pre-line; }
 .timeline { border-top: 1px solid var(--grid); padding: .6rem 0; gap: .7rem; }
 .history { flex: 1; min-width: 0; font-size: .83rem; }
 .history label { white-space: nowrap; color: var(--muted); }
@@ -112,6 +121,13 @@ a { color: var(--primary); overflow-wrap: anywhere; }
 .notice { margin-bottom: .65rem; font-size: .88rem; }
 .notice:empty { display: none; }
 .notice.error { color: var(--fault); }
+.agent-card { margin-bottom: .85rem; }
+.agent-actions { margin-top: .65rem; }
+.agent-actions input { width: 5rem; }
+.agent-card label { font-size: .85rem; color: var(--muted); }
+#agent-device-list { gap: .35rem 1rem; }
+#agent-device-list label { white-space: nowrap; }
+.agent-card .error { color: var(--fault); }
 .evaluation-card { margin-top: .85rem; }
 .evaluation-window { margin-top: .65rem; }
 .evaluation-window input { width: 5rem; }

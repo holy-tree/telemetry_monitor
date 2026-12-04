@@ -10,7 +10,8 @@ from itertools import islice
 import json
 import logging
 from pathlib import Path
-from time import monotonic
+from secrets import compare_digest
+from time import monotonic, time
 import tomllib
 from typing import Literal
 from uuid import uuid4
@@ -18,14 +19,17 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from sender_sdk import TelemetrySender
 
+from .agent_client import (AgentClient, SENSOR, TERMINAL, alert_interval, task_path, task_payload, trial_predictions,
+                           verify_trial_input)
 from .basilisk_source import BasiliskSensorSource
 from .core import FaultRequest, SensorName, Settings, Simulator
 from .devices import DEVICES, SOURCES
-from .experiments import DetectionReport, EvaluationCleanup, Experiments, LocalDetectorWindow, ReportCleared, ReportConflict
+from .experiments import (AgentTrialReport, DetectionReport, EvaluationCleanup, Experiments, LocalDetectorWindow,
+                          MAX_TRIAL_S, ReportCleared, ReportConflict)
 from .recorder import CsvRecorder
 
 ROOT = Path(__file__).resolve().parent
@@ -35,6 +39,20 @@ LOGGER = logging.getLogger(__name__)
 
 class RecordingRequest(BaseModel):
     enabled: bool
+
+
+class AgentEpisode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sensors: list[SensorName] = Field(default_factory=lambda: [SENSOR], min_length=1, max_length=6)
+    duration: int = Field(default=60, strict=True, ge=1, le=MAX_TRIAL_S)
+    settings: Settings | None = None
+
+
+class AgentCallback(BaseModel):
+    protocol_version: Literal["1.0"]
+    experiment_id: str
+    task_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    result: dict
 
 
 def frame(event, value, cursor=None):
@@ -160,18 +178,37 @@ async def board_telemetry(sims: Sequence[Simulator], limit: int | None):
 
 def create_app(settings: Settings | None = None, recordings: Path | None = None, *,
                udp_target: tuple[str, int] | None = None, basilisk_python: Path | None = None,
-               experiments: Experiments | None = None):
+               experiments: Experiments | None = None, agent: AgentClient | None = None, agent_udp_port: int = 0,
+               agent_callback_url: str | None = None, agent_callback_token: str | None = None):
     if settings is None:
         with (ROOT / "config.toml").open("rb") as f:
             settings = Settings.model_validate(tomllib.load(f))
     folder = recordings if recordings is not None else ROOT / "recordings"
     sender = None
     last_warning = float("-inf")
+    agent_status = None
+    agent_job = None
+    agent_sender = None
+    agent_send_error = None
+    live_alerts = {}
+
+    def agent_active():
+        return agent_job is not None and not agent_job.done()
+
+    def agent_owns(sensor):
+        return agent_active() and sensor in agent_status["sensors"]
 
     def publish(row):
-        nonlocal last_warning
+        nonlocal last_warning, agent_send_error
         if experiments:
             experiments.append(row)
+        if agent_sender is not None and row["run_id"] == agent_status["session_ids"].get(row["sensor"]):
+            if agent_send_error is None:
+                try:
+                    agent_sender.submit(board_sample(row), timeout=0)
+                except (OSError, ValueError) as exc:
+                    agent_send_error = exc
+            return
         if sender is None:
             return
         sample = board_sample(row)
@@ -218,6 +255,9 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
                 evaluation_worker = asyncio.create_task(experiments.loop())
             yield
         finally:
+            if agent_active():
+                agent_job.cancel()
+                await asyncio.gather(agent_job, return_exceptions=True)
             tasks = [sim.task for sim in sessions.values() if sim.task is not None]
             for sim in sessions.values():
                 try:
@@ -252,11 +292,15 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         except OSError as exc:
             raise HTTPException(500, exc.strerror or str(exc) or type(exc).__name__) from exc
 
-    def start_session(sim, config, experiment_id=None):
-        perform(sim.start, config)
+    def start_session(sim, config, experiment_id=None, *, for_agent=False, epoch=None):
+        if agent_owns(sim.settings.sensor) and not for_agent:
+            raise HTTPException(409, "该设备正在进行 Agent 仿真")
+        previous_settings = sim.next_settings or sim.settings
+        perform(partial(sim.start, epoch=epoch), config)
+        sim.next_settings = previous_settings if for_agent else None
         if experiments:
             try:
-                experiments.register(sim, experiment_id or uuid4().hex)
+                experiments.register(sim, experiment_id or uuid4().hex, use_local_detector=not for_agent)
             except Exception:
                 sim.stop()
                 raise
@@ -265,6 +309,238 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         if not experiments:
             raise HTTPException(503, "仿真评估服务未启用")
         return experiments
+
+    async def wait_agent(path, expected):
+        deadline = monotonic() + 75
+        while monotonic() < deadline:
+            task = await asyncio.to_thread(agent.request, path)
+            if task["status"] == expected:
+                return task
+            if task["status"] in TERMINAL:
+                raise RuntimeError(f"Agent 任务 {task['status']}：{task.get('error') or path}")
+            await asyncio.sleep(.25)
+        raise TimeoutError(f"Agent 任务等待 {expected} 超时：{path}")
+
+    def show_agent_result(result):
+        if result.get("type") == "metrics":
+            latest = agent_status.get("metrics") or {}
+            if (not latest or result.get("final") is True or not latest.get("final") and
+                    str(result.get("recorded_at", "")) >= str(latest.get("recorded_at", ""))):
+                agent_status["metrics"] = result
+        elif result.get("type") == "alert":
+            try:
+                coverage = {sensor: (sid, sessions[sensor].settings.sample_rate_hz, sessions[sensor].seq)
+                            for sensor, sid in agent_status["session_ids"].items()}
+                key, interval = alert_interval(result, coverage, agent_status["started_s"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                # The final scoring path still validates every original result.
+                return
+            if interval["end_s"] is not None or key not in live_alerts:
+                live_alerts[key] = (result, interval)
+            agent_status["alert_count"] = len(live_alerts)
+            agent_status["latest_alert"] = live_alerts[key][0]
+
+    async def run_agent(config, configs):
+        nonlocal agent_sender, agent_send_error
+        selected = {sensor: sessions[sensor] for sensor in configs}
+        stream_id = uuid4().hex
+        path = None
+        remote_completed = False
+        udp = None
+        received, cursor = [], 0
+
+        async def pull(pages=None):
+            nonlocal cursor
+            while pages is None or pages > 0:
+                records, cursor = await asyncio.to_thread(agent.result_page, path, cursor)
+                for record in records:
+                    received.append(record["result"])
+                    show_agent_result(record["result"])
+                if len(records) < 100:
+                    break
+                if pages is not None:
+                    pages -= 1
+
+        async def watch():
+            while True:
+                try:
+                    await pull(3)
+                    agent_status.pop("live_error", None)
+                except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                    agent_status["live_error"] = str(exc)[:200]
+                await asyncio.sleep(1)
+
+        watcher = None
+        try:
+            rates = {sensor: settings.sample_rate_hz for sensor, settings in configs.items()}
+            create = asyncio.create_task(asyncio.to_thread(agent.request, "/v1/tasks",
+                task_payload(stream_id, agent_udp_port, rates, agent_callback_url)))
+            try:
+                task = await asyncio.shield(create)
+            except asyncio.CancelledError:
+                # Obtain the ID if shutdown races with a successful task creation.
+                path = task_path(await create)
+                raise
+            path = task_path(task)
+            agent_status["task_id"] = task["task_id"]
+            with experiments.db:
+                experiments.db.execute("INSERT OR IGNORE INTO agent_tasks VALUES (?)", (task["task_id"],))
+            ready = await wait_agent(path, "ready")
+            endpoint = ready["udp_endpoint"]
+            udp = TelemetrySender(endpoint["host"], endpoint["port"], stream_id=stream_id)
+            agent_sender, agent_send_error = udp, None
+            epoch = time()
+            for sensor, sim in selected.items():
+                start_session(sim, configs[sensor], f"telemetry-{stream_id}", for_agent=True, epoch=epoch)
+                agent_status["session_ids"][sensor] = sim.run_id
+            agent_status.update(phase="sending", started_s=epoch, udp_endpoint=endpoint)
+            watcher = asyncio.create_task(watch())
+            async with asyncio.timeout(config.duration + 25):
+                while any(sim.status == "running" for sim in selected.values()) and agent_send_error is None:
+                    if any(sim.error for sim in selected.values()):
+                        break
+                    await asyncio.sleep(.1)
+            if agent_send_error is not None:
+                raise RuntimeError(f"发送遥测失败：{agent_send_error}")
+            if problem := next((sim.error for sim in selected.values() if sim.error), None):
+                raise RuntimeError(problem)
+            counts = {sensor: sim.seq for sensor, sim in selected.items()}
+            if not all(counts.values()):
+                raise RuntimeError("有设备未产生遥测，无法评分")
+            agent_status.update(phase="finishing", samples=sum(counts.values()), device_samples=counts)
+            agent_sender = None
+            if (await asyncio.to_thread(udp.close, 5))["samples"] != sum(counts.values()):
+                raise RuntimeError("UDP 本地发送计数不匹配")
+            udp = None
+            await asyncio.to_thread(agent.request, path + "/finish",
+                                    dict(final_seq={sensor: count - 1 for sensor, count in counts.items()}, drain_seconds=.5))
+            task = await wait_agent(path, "completed")
+            remote_completed = True
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+            coverage = {sensor: (sim.run_id, rates[sensor], counts[sensor]) for sensor, sim in selected.items()}
+            verify_trial_input(task, coverage)
+            async with asyncio.timeout(45):
+                await pull()
+            if len(received) != sum(task["result_delivery"].values()):
+                raise RuntimeError("Agent 结果未取全，无法评分")
+            predictions, metrics = trial_predictions(received, coverage, epoch)
+            # Early stop can occur between two different device sample ticks.
+            end = epoch + min(counts[sensor] / rates[sensor] for sensor in selected)
+            predictions = [dict(item, end_s=min(item["end_s"], end)) for item in predictions if item["start_s"] < end]
+            report = AgentTrialReport(session_ids=list(agent_status["session_ids"].values()),
+                                      report_id=f"agent-{task['task_id']}", start_s=epoch, end_s=end,
+                                      predictions=predictions, detector_version=f"smed/{task['algorithm_version']}",
+                                      monitor_metrics=metrics)
+            record = experiments.submit_trial(report)
+            agent_status.pop("live_error", None)
+            agent_status.update(phase="scoring", evaluation_id=record["id"], prediction_count=len(predictions),
+                                evaluated_seconds=end - epoch)
+            async with asyncio.timeout(35):
+                while record["status"] not in {"completed", "incomplete", "failed"}:
+                    await asyncio.sleep(.25)
+                    record = experiments.summary(record["id"])
+            if record["status"] != "completed":
+                raise RuntimeError(record["error"])
+            agent_status.update(phase="completed", evaluation_url=record["url"], score=record["metrics"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.exception("Agent episode failed (task %s)", agent_status.get("task_id"))
+            agent_status.update(phase="failed", error=(str(getattr(exc, "detail", None) or exc)
+                                                      or "等待仿真或评分超时")[:500])
+        finally:
+            agent_sender = None
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+            for sensor, sim in selected.items():
+                if agent_status["session_ids"].get(sensor) == sim.run_id and sim.status in {"running", "paused"}:
+                    try:
+                        sim.stop()
+                    except OSError:
+                        LOGGER.exception("Could not stop Agent trial simulation")
+            if udp is not None:
+                try:
+                    await asyncio.to_thread(udp.close, 3)
+                except OSError:
+                    LOGGER.warning("Could not drain Agent UDP sender")
+            if path is not None and not remote_completed:
+                try:
+                    if (await asyncio.to_thread(agent.request, path))["status"] not in TERMINAL:
+                        await asyncio.to_thread(agent.request, path + "/cancel", {})
+                except (RuntimeError, OSError, ValueError, KeyError):
+                    LOGGER.warning("Could not confirm cancellation for Agent task %s", path)
+
+    @app.get("/api/agent")
+    async def agent_state():
+        episode = dict(agent_status) if agent_status else None
+        if episode:
+            intervals = {}
+            for (_, sensor, _, _), (_, interval) in live_alerts.items():
+                intervals.setdefault(sensor, []).append(interval)
+            episode["prediction_intervals"] = intervals
+            if episode["phase"] == "sending" and agent_sender is not None:
+                episode["samples"] = agent_sender.stats["samples"]
+        return JSONResponse({"enabled": agent is not None and experiments is not None, "active": agent_active(),
+                             "episode": episode}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/agent/run", status_code=202)
+    async def agent_start(config: AgentEpisode):
+        nonlocal agent_status, agent_job
+        if agent is None or experiments is None:
+            raise HTTPException(503, "请用 --agent-url 启用 Agent 联调")
+        if len(set(config.sensors)) != len(config.sensors) or config.settings and config.settings.sensor not in config.sensors:
+            raise HTTPException(422, "设备列表或运行设置不匹配")
+        if agent_active() or any(sessions[sensor].status in {"running", "paused"} for sensor in config.sensors):
+            raise HTTPException(409, "已有 Agent 仿真或所选设备正在运行，请先停止")
+        configs = {}
+        for sensor in config.sensors:
+            sim = sessions[sensor]
+            base = config.settings if config.settings and config.settings.sensor == sensor else sim.next_settings or sim.settings
+            try:
+                configs[sensor] = Settings.model_validate({**base.model_dump(), "episode_seconds": config.duration})
+            except ValueError as exc:
+                raise HTTPException(422, f"{sensor} 运行设置有误：{exc}") from exc
+        live_alerts.clear()
+        agent_status = dict(phase="preparing", sensors=config.sensors, session_ids={}, duration=config.duration,
+                            samples=0, target_samples=sum(item.sample_rate_hz for item in configs.values()) * config.duration)
+        agent_job = asyncio.create_task(run_agent(config, configs))
+        return await agent_state()
+
+    @app.post("/api/agent/stop")
+    async def agent_stop():
+        if not agent_active() or agent_status["phase"] != "sending":
+            raise HTTPException(409, "当前没有正在发送的 Agent 联调")
+        stop_agent_devices()
+        return await agent_state()
+
+    def stop_agent_devices():
+        for sensor in agent_status["sensors"]:
+            if sessions[sensor].status == "running":
+                perform(sessions[sensor].stop)
+
+    @app.post("/api/agent/results", status_code=204)
+    async def agent_callback(message: AgentCallback, request: Request):
+        if not agent_callback_url or not agent_callback_token or not experiments:
+            raise HTTPException(404, "未启用 Agent 回调")
+        expected = ("Bearer " + agent_callback_token).encode()
+        if not compare_digest(request.headers.get("authorization", "").encode(), expected):
+            raise HTTPException(401, "Agent 回调令牌无效")
+        key = request.headers.get("idempotency-key", "")
+        result = message.result
+        if not 0 < len(key) <= 128 or result.get("type") not in {"alert", "metrics"}:
+            raise HTTPException(422, "无效回调或投递标识")
+        if not experiments.db.execute("SELECT 1 FROM agent_tasks WHERE id=?", (message.task_id,)).fetchone():
+            raise HTTPException(422, "未知 Agent 任务")
+        try:
+            json.dumps(result, allow_nan=False)
+        except ValueError as exc:
+            raise HTTPException(422, "回调包含无效 JSON 数值") from exc
+        saved = experiments.db.execute("INSERT OR IGNORE INTO agent_callbacks VALUES (?, ?, ?)",
+                                       (message.task_id, key, message.model_dump_json()))
+        if saved.rowcount and agent_active() and agent_status.get("task_id") == message.task_id:
+            show_agent_result(result)
 
     @app.get("/", include_in_schema=False)
     def index():
@@ -299,7 +575,7 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
             if "sample_rate_hz" not in config.model_fields_set:
                 updates["sample_rate_hz"] = DEVICES[sim.settings.sensor]["default_rate_hz"]
             config = config.model_copy(update=updates)
-        start_session(sim, config if config is not None else sim.settings)
+        start_session(sim, config or sim.next_settings or sim.settings)
         if sensor is None:
             default_sensor = sim.settings.sensor
         return sim.snapshot()
@@ -309,10 +585,12 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         """Start idle/stopped devices and resume paused devices without restarting active runs."""
         experiment_id = uuid4().hex
         for sim in sessions.values():
+            if agent_owns(sim.settings.sensor):
+                continue
             if sim.status == "paused":
                 perform(sim.resume)
             elif sim.status in ("idle", "stopped"):
-                start_session(sim, sim.settings, experiment_id)
+                start_session(sim, sim.next_settings or sim.settings, experiment_id)
         return {name: {"status": sim.status, "session_id": sim.run_id} for name, sim in sessions.items()}
 
     @app.post("/api/run/restart-all")
@@ -321,7 +599,7 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         experiment_id = uuid4().hex
         for name, sim in sessions.items():
             try:
-                start_session(sim, sim.settings, experiment_id)
+                start_session(sim, sim.next_settings or sim.settings, experiment_id)
             except HTTPException as exc:
                 errors[name] = exc.detail
         return {"devices": {name: sim.snapshot() for name, sim in sessions.items()}, "errors": errors}
@@ -331,6 +609,8 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
         eligible = {"pause": ("running",), "resume": ("paused",), "stop": ("running", "paused")}[action]
         errors = {}
         for name, sim in sessions.items():
+            if agent_owns(name) and action != "stop":
+                continue
             if sim.status not in eligible:
                 continue
             try:
@@ -389,7 +669,12 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
     @app.post("/api/run/{action}")
     async def control(action: Literal["pause", "resume", "stop"], sensor: SensorName | None = None):
         sim = session(sensor)
-        perform({"pause": sim.pause, "resume": sim.resume, "stop": sim.stop}[action])
+        if agent_owns(sim.settings.sensor):
+            if action != "stop" or agent_status["phase"] != "sending":
+                raise HTTPException(409, "Agent 仿真期间可结束整个任务并评分")
+            stop_agent_devices()
+        else:
+            perform({"pause": sim.pause, "resume": sim.resume, "stop": sim.stop}[action])
         return sim.snapshot()
 
     @app.post("/api/faults", status_code=201)

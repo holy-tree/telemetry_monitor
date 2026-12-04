@@ -214,6 +214,7 @@ class Simulator:
         self.error = None
         self.task: asyncio.Task | None = None
         self.revision = 0
+        self.next_settings: Settings | None = None
         self.changed = asyncio.Event()
 
     def notify(self, status_changed=False):
@@ -226,6 +227,7 @@ class Simulator:
     def snapshot(self):
         sensor = self.settings.sensor
         return {"status": self.status, "settings": self.settings.model_dump(),
+                "next_settings": self.next_settings.model_dump() if self.next_settings is not None else None,
                 "run_id": self.run_id, "epoch": self.epoch, "history_s": HISTORY_S,
                 "sensor": sensor, "device": DEVICES[sensor], "channels": SOURCES[sensor].channels,
                 "unit": SOURCES[sensor].unit, "backend": self.backend,
@@ -235,7 +237,7 @@ class Simulator:
     def backend(self):
         return getattr(self.source, "backend", getattr(self.source_factory, "backend", "内置模型"))
 
-    def start(self, settings: Settings):
+    def start(self, settings: Settings, *, epoch: float | None = None):
         factory = self.source_factory or SOURCES[settings.sensor]
         options = {} if settings.sensor != "battery" else {
             key.removeprefix("battery_"): value for key, value in settings.model_dump().items()
@@ -243,7 +245,7 @@ class Simulator:
         source = factory(settings.sample_rate_hz, settings.seed, **options)
         try:
             injector = self.injector_factory(settings, source.channels)
-            epoch = time.time()
+            epoch = time.time() if epoch is None else epoch
             injector.time_origin = epoch
             for fault in settings.fault_plan:
                 injector.add(fault.start_seq, fault, "planned")

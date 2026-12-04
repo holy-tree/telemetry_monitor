@@ -1,7 +1,9 @@
 """Run one reproducible short gyroscope episode on the running workbench."""
 
 from argparse import ArgumentParser
+from functools import partial
 import json
+import sys
 import time
 from urllib.request import Request, urlopen
 
@@ -42,5 +44,21 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=("normal", "fault"))
     parser.add_argument("--url", default="http://127.0.0.1:8000")
+    parser.add_argument("--agent-url", help="通过远程 Agent 检测，例如 http://192.168.5.8:8100")
+    parser.add_argument("--duration", type=int, default=12, help="Agent 模式的样例秒数（12–300）")
+    parser.add_argument("--agent-udp-port", type=int, default=0, help="在 Agent 上申请的 UDP 端口；0 为自动分配")
     args = parser.parse_args()
-    print(json.dumps(run(args.url, args.case), indent=2, ensure_ascii=False))
+    try:
+        if args.agent_url:
+            if not 12 <= args.duration <= 300 or not 0 <= args.agent_udp_port <= 65535:
+                parser.error("--duration 需为 12–300，--agent-udp-port 需为 0–65535")
+            from telemetry_monitor.agent_client import AgentClient, run_agent_episode
+
+            result = run_agent_episode(partial(api, args.url), args.url, AgentClient(args.agent_url), args.case,
+                                       duration=args.duration, udp_port=args.agent_udp_port)
+        else:
+            result = run(args.url, args.case)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"联调失败：{exc}", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(result, indent=2, ensure_ascii=False))

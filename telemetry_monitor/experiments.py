@@ -20,6 +20,7 @@ from .devices import device_channels
 from .evaluation import channel_id, export_evaluation
 
 MAX_WINDOW_S = 300
+MAX_TRIAL_S = 3600
 MAX_LOCAL_WINDOW_S = 120
 EPSILON_S = 0.000002
 LOGGER = logging.getLogger(__name__)
@@ -70,6 +71,19 @@ class DetectionReport(BaseModel):
         if any(not self.start_s <= alarm.start_s < alarm.end_s <= self.end_s for alarm in self.predictions):
             raise ValueError("预测必须是报告窗口内的非空区间")
         return self
+
+
+class AgentTrialReport(BaseModel):
+    """Internal only. One score across all devices on a common time window."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    report_id: str
+    session_ids: list[str] = Field(min_length=1, max_length=6)
+    start_s: float
+    end_s: float
+    predictions: list[Prediction]
+    detector_version: str
+    monitor_metrics: dict
 
 
 class ReportConflict(ValueError):
@@ -145,7 +159,7 @@ class Experiments:
                 id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, sensor TEXT NOT NULL,
                 epoch REAL NOT NULL, rate INTEGER NOT NULL, settings TEXT NOT NULL,
                 backend TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
-                next_seq INTEGER NOT NULL DEFAULT 0);
+                next_seq INTEGER NOT NULL DEFAULT 0, use_local_detector INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS samples (
                 session_id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY (session_id, seq));
@@ -159,19 +173,25 @@ class Experiments:
                 evaluation_id TEXT NOT NULL, failed_at REAL NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS cleared_reports (
                 session_id TEXT NOT NULL, report_id TEXT NOT NULL, PRIMARY KEY (session_id, report_id));
+            CREATE TABLE IF NOT EXISTS agent_tasks (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS agent_callbacks (
+                task_id TEXT NOT NULL, delivery_key TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY (task_id, delivery_key));
             UPDATE sessions SET closed = 1 WHERE closed = 0;
             UPDATE reports SET status = 'waiting' WHERE status = 'scoring';
         """)
+        if "use_local_detector" not in {column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")}:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN use_local_detector INTEGER NOT NULL DEFAULT 1")
 
     def close(self):
         self.db.close()
         self.db = None
 
-    def register(self, sim, experiment_id):
-        self.db.execute("INSERT INTO sessions(id, experiment_id, sensor, epoch, rate, settings, backend) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+    def register(self, sim, experiment_id, *, use_local_detector=True):
+        self.db.execute("INSERT INTO sessions(id, experiment_id, sensor, epoch, rate, settings, backend, use_local_detector) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (sim.run_id, experiment_id, sim.settings.sensor, sim.epoch, sim.settings.sample_rate_hz,
-                         sim.settings.model_dump_json(), sim.backend))
+                         sim.settings.model_dump_json(), sim.backend, use_local_detector))
 
     def end(self, session_id):
         self.db.execute("UPDATE sessions SET closed = 1 WHERE id = ?", (session_id,))
@@ -205,9 +225,29 @@ class Experiments:
         ids = {channel_id(run["sensor"], ch["id"]) for ch in device_channels(run["sensor"])}
         if any(alarm.channel not in ids for alarm in report.predictions):
             raise ValueError("预测包含未声明的通道")
+        return self.enqueue(report, report.session_id, source)
+
+    def submit_trial(self, report):
+        if not 0 < report.end_s - report.start_s <= MAX_TRIAL_S:
+            raise ValueError("整轮评估时长必须在 0–3600 秒内")
+        runs = [self.session(sid) for sid in report.session_ids]
+        if (len({run["sensor"] for run in runs}) != len(runs)
+                or len({run["experiment_id"] for run in runs}) != 1
+                or any(not run["closed"] or run["epoch"] != report.start_s for run in runs)):
+            raise ValueError("整轮评估要求同一实验、同一起点的已结束设备会话")
+        ids = {channel_id(run["sensor"], ch["id"]) for run in runs for ch in device_channels(run["sensor"])}
+        if any(p.channel not in ids or not report.start_s <= p.start_s < p.end_s <= report.end_s
+               for p in report.predictions):
+            raise ValueError("整轮评估的预测超出声明通道或窗口")
+        return self.enqueue(report, report.session_ids[0], "agent_trial")
+
+    def enqueue(self, report, sid, source):
+        if self.db.execute("SELECT 1 FROM cleared_reports WHERE session_id=? AND report_id=?",
+                           (sid, report.report_id)).fetchone():
+            raise ReportCleared("该检测报告已清理")
         payload = report.model_dump_json()
         existing = self.db.execute("SELECT id, payload FROM reports WHERE session_id = ? AND report_id = ?",
-                                   (report.session_id, report.report_id)).fetchone()
+                                   (sid, report.report_id)).fetchone()
         if existing:
             if existing["payload"] != payload:
                 raise ReportConflict("同一个 report_id 已用于不同内容")
@@ -215,7 +255,7 @@ class Experiments:
         evaluation_id = uuid4().hex
         self.db.execute("INSERT INTO reports(id, session_id, report_id, start_s, end_s, submitted, source, payload, status) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting')",
-                        (evaluation_id, report.session_id, report.report_id, report.start_s, report.end_s, time.time(),
+                         (evaluation_id, sid, report.report_id, report.start_s, report.end_s, time.time(),
                          source, payload))
         return self.summary(evaluation_id)
 
@@ -235,7 +275,9 @@ class Experiments:
         return self.public(row)
 
     def list(self, sensor=None):
-        where, params = ("WHERE s.sensor=?", (sensor,)) if sensor else ("", ())
+        where, params = ("WHERE s.sensor=? OR (r.source='agent_trial' AND EXISTS "
+                         "(SELECT 1 FROM json_each(r.payload, '$.session_ids') j JOIN sessions x ON x.id=j.value "
+                         "WHERE x.sensor=?))", (sensor, sensor)) if sensor else ("", ())
         rows = self.db.execute(f"SELECT r.*, s.sensor FROM reports r JOIN sessions s ON r.session_id=s.id {where} "
                                "ORDER BY r.submitted DESC, r.rowid DESC LIMIT 50", params)
         return [self.public(row) for row in rows]
@@ -273,8 +315,8 @@ class Experiments:
         if not self.local_detector:
             return
         runs = self.db.execute("SELECT s.*, (SELECT COALESCE(MAX(seq)+1,0) FROM samples WHERE session_id=s.id) AS n "
-                               "FROM sessions s WHERE closed=0 OR EXISTS "
-                               "(SELECT 1 FROM samples WHERE session_id=s.id AND seq>=s.next_seq)").fetchall()
+                               "FROM sessions s WHERE use_local_detector=1 AND (closed=0 OR EXISTS "
+                               "(SELECT 1 FROM samples WHERE session_id=s.id AND seq>=s.next_seq))").fetchall()
         for run in runs:
             sid, first, count = run["id"], run["next_seq"], run["n"]
             end = first + self.report_seconds * run["rate"]
@@ -330,6 +372,36 @@ class Experiments:
                           for k, v in row["values"].items()}) for row in observed],
         }
 
+    def trial_assessment(self, report, evaluation_id):
+        channels, truth, injections, telemetry, devices = [], [], [], [], {}
+        experiment_id = None
+        for sid in report.session_ids:
+            run = self.session(sid)
+            experiment_id = run["experiment_id"]
+            sensor, rate = run["sensor"], run["rate"]
+            count = ceil((report.end_s - run["epoch"] - EPSILON_S) * rate)
+            rows = self.read(sid, 0, count)
+            if not count or len(rows) != count:
+                raise IncompleteWindow(f"{sensor} 在评分窗口缺少遥测")
+            header, observed, log = export_evaluation(rows, rate)
+            devices[sensor] = dict(session_id=sid, settings=json.loads(run["settings"]), simulator=run["backend"])
+            channels.extend(header["channels"])
+            # Fault IDs are local to a simulated device. Preserve the event grouping per device.
+            truth.extend(dict(item, event_id=f"{sensor}:{item['event_id']}", end_s=min(item["end_s"], report.end_s))
+                         for item in observed)
+            injections.extend(dict(item, event_id=f"{sensor}:{item['event_id']}") for item in log)
+            telemetry.extend(dict(t_s=row["t_s"], seq=row["seq"], values={channel_id(sensor, k): v
+                                  for k, v in row["values"].items()}) for row in rows)
+        return dict(id=evaluation_id, sensor=next(iter(devices)) if len(devices) == 1 else "多设备",
+                    manifest=dict(experiment_id=experiment_id, episode_id=report.report_id,
+                                  run_id=report.session_ids[0], schema_version="0.1", devices=devices,
+                                  simulator="Agent 整轮仿真", created_at=datetime.now(timezone.utc).isoformat()),
+                    request=dict(schema_version="0.1", time_unit="unix_s", run_id=report.session_ids[0],
+                                 window=dict(start_s=report.start_s, end_s=report.end_s), channels=channels,
+                                 truth=truth, predictions=[p.model_dump() for p in report.predictions]),
+                    injections=injections, telemetry=telemetry, sample_count=len(telemetry),
+                    monitor_metrics=report.monitor_metrics)
+
     def mark_error(self, evaluation_id, status, error):
         message = str(error)[:500]
         updated = self.db.execute("UPDATE reports SET status=?, error=? WHERE id=?", (status, message, evaluation_id))
@@ -354,8 +426,12 @@ class Experiments:
                 continue
             self.db.execute("UPDATE reports SET status='scoring' WHERE id=?", (row["id"],))
             try:
-                report = DetectionReport.model_validate_json(row["payload"])
-                detail = self.assessment(run, report, row["id"])
+                if row["source"] == "agent_trial":
+                    report = AgentTrialReport.model_validate_json(row["payload"])
+                    detail = self.trial_assessment(report, row["id"])
+                else:
+                    report = DetectionReport.model_validate_json(row["payload"])
+                    detail = self.assessment(run, report, row["id"])
                 detail["manifest"]["detector"] = dict(source=row["source"], version=report.detector_version)
                 detail["result"] = await asyncio.to_thread(score_http, self.esa_url, detail["request"])
                 detail["manifest"]["evaluation_protocol"] = detail["result"].get("config", {}).get("evaluation_protocol")

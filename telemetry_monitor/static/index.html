@@ -21,6 +21,26 @@
   </header>
 
   <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  <section id="agent-panel" class="card agent-card" aria-labelledby="agent-title" hidden>
+    <div class="card-head">
+      <h2 id="agent-title">Agent 仿真任务</h2>
+      <span id="agent-phase" class="badge">就绪</span>
+    </div>
+    <form id="agent-form" class="stack">
+      <fieldset id="agent-devices"><legend>参与设备（只选 Agent 已配置的设备）</legend><div id="agent-device-list" class="actions"></div></fieldset>
+      <div class="actions agent-actions">
+        <label for="agent-duration">仿真时长（秒）</label>
+        <input id="agent-duration" type="number" min="1" max="3600" step="1" value="1800" required>
+        <button id="agent-start" type="submit" class="primary" disabled>开始仿真</button>
+        <button id="agent-stop" type="button" disabled>结束并评估</button>
+        <a id="agent-result" target="_blank" rel="noopener" hidden>查看 ESA 结果</a>
+      </div>
+    </form>
+    <p id="agent-progress" class="plot-hint" role="status">到时自动结束并评分。</p>
+    <p id="agent-metrics" class="plot-hint" hidden></p>
+    <p id="agent-alert" class="plot-hint" hidden></p>
+    <p id="agent-score" class="plot-hint" hidden></p>
+  </section>
   <label class="device-picker" for="device-picker">选择设备
     <select id="device-picker" disabled><option value="">正在加载设备…</option></select>
   </label>
@@ -35,8 +55,8 @@
       <div class="plot-stage">
         <p class="group-label" hidden></p>
         <div class="canvas-wrap">
-          <canvas id="chart" class="telemetry-chart" role="img" aria-label="遥测曲线与异常区间" aria-describedby="plot-hint"></canvas>
-          <div id="point-tooltip" class="point-tooltip" hidden><strong></strong><output></output><small></small><em hidden></em></div>
+          <canvas id="chart" class="telemetry-chart" role="img" aria-label="遥测曲线、故障真值与预测区间" aria-describedby="plot-hint"></canvas>
+          <div id="point-tooltip" class="point-tooltip" hidden><strong></strong><output></output><small></small><em class="fault-note" hidden></em><em class="prediction-note" hidden></em></div>
         </div>
       </div>
     </div>

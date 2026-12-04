@@ -58,9 +58,12 @@ class SimulationTelemetry:
         self.cadence_ns = int(np.median(np.diff(self.times))) if len(self.times) > 1 else 1_000_000_000
 
     def series(self, dataset, channel):
-        values = np.array([row["values"].get(channel) for row in self.rows], dtype=float)
-        return dict(times=self.times, values=values, kind="numeric", categories=[],
-                    gap_ns=max(1_000_000_000, self.cadence_ns * 10), reference=numeric_reference(values))
+        mask = np.array([channel in row["values"] for row in self.rows], dtype=bool)
+        times = self.times[mask]
+        values = np.array([row["values"][channel] for row, include in zip(self.rows, mask) if include], dtype=float)
+        cadence = int(np.median(np.diff(times))) if len(times) > 1 else self.cadence_ns
+        return dict(times=times, values=values, kind="numeric", categories=[],
+                    gap_ns=max(1_000_000_000, cadence * 10), reference=numeric_reference(values))
 
 
 @simulations.get("")

@@ -53,14 +53,18 @@ def main():
     parser.add_argument("--udp-host")
     parser.add_argument("--udp-port", type=int, default=18001)
     parser.add_argument("--external-detector", action="store_true")
+    parser.add_argument("--agent-url", help="在工作台启用 Detector Agent 联调，例如 http://192.168.5.8:8100")
+    parser.add_argument("--agent-udp-port", type=int, default=0, help="在 Agent 上申请的 UDP 端口；0 为自动分配")
+    parser.add_argument("--agent-callback-url", help="Agent 可访问的 /api/agent/results 完整 HTTP(S) 地址")
     args = parser.parse_args()
     if any(not 1 <= port <= 65535 for port in (args.port, args.esa_port, args.udp_port)) or args.port == args.esa_port:
         parser.error("端口需在 1–65535，两个网页的端口不能相同")
     if not 1 <= args.report_seconds <= 120:
         parser.error("--report-seconds 必须在 1–120 范围内")
-    if args.external_detector and not args.udp_host:
-        parser.error("--external-detector 需要指定 --udp-host")
-
+    if not 0 <= args.agent_udp_port <= 65535 or (args.agent_udp_port and not args.agent_url):
+        parser.error("--agent-udp-port 需为 0–65535，固定端口须与 --agent-url 一同使用")
+    if args.agent_callback_url and (not args.agent_url or not os.environ.get("DETECTOR_CALLBACK_TOKEN")):
+        parser.error("启用回调需配置 --agent-url 与 DETECTOR_CALLBACK_TOKEN")
     esa_dir = ROOT / "ESA_evaluate"
     if args.basilisk and not project_python(ROOT / "basilisk_runtime").is_file():
         parser.error("请先执行 uv sync --project basilisk_runtime --locked")
@@ -79,6 +83,10 @@ def main():
         options += ["--udp-host", args.udp_host, "--udp-port", str(args.udp_port)]
     if args.external_detector:
         options.append("--external-detector")
+    if args.agent_url:
+        options += ["--agent-url", args.agent_url, "--agent-udp-port", str(args.agent_udp_port)]
+    if args.agent_callback_url:
+        options += ["--agent-callback-url", args.agent_callback_url]
 
     esa = monitor = None
     try:

@@ -1,0 +1,20 @@
+@startuml
+!include <C4/C4_Container>
+skinparam defaultFontName Microsoft YaHei
+
+title 遥测异常检测与评估 · C4 容器图
+LAYOUT_LANDSCAPE()
+HIDE_STEREOTYPE()
+
+Container_Ext(detector, "检测器（Agent）", "独立进程", "接收遥测，按时间窗口预测异常区间")
+
+System_Boundary(system, "Telemetry Monitor") {
+    Container(monitor, "生成器与主服务", "Python", "生成遥测并注入故障；保存真值，接收检测报告并触发评分")
+    Container(evaluator, "ESA 评估器", "Python / Flask", "对照预测和真值评分，返回评估指标")
+}
+
+Rel_L(monitor, detector, "1. 发送遥测（不含真值）", "UDP v1")
+Rel_R(detector, monitor, "2. 回传窗口预测", "POST /api/detection/reports")
+Rel_R(monitor, evaluator, "3. 提交同一窗口的遥测、真值和预测", "POST /api/v1/evaluate")
+
+@enduml
