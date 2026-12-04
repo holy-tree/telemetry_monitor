@@ -8,12 +8,12 @@ let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
 let reconnectTimer = null;
 const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Map();
 const deviceStatuses = new Map();
-let evaluationSignature = null, windowEdited = false;
+let evaluationSignature = null;
 let evaluationsEnabled = false, evaluationRefresh = 0;
 let agent = {enabled: false, active: false, episode: null}, agentRefresh = 0;
 const agentPhases = {preparing: "准备检测器", sending: "采样运行中", finishing: "检测收尾",
   scoring: "ESA 评分中", completed: "评估完成", failed: "运行失败", interrupted: "运行中断"};
-let activeTab, evaluationId, evaluationOffset = 0, evaluationFilters = new URLSearchParams();
+let activeTab, evaluationId, evaluationOffset = 0;
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
 const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
 const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
@@ -165,12 +165,13 @@ function controls() {
   });
   $("agent-duration").disabled = $("agent-devices").disabled = busy || agent.active;
   $("agent-stop").disabled = busy || !agent.active || agent.episode?.phase !== "sending";
+  $("agent-start").hidden = agent.active;
+  $("agent-stop").hidden = !agent.active;
   $("start-all").disabled = busy || !deviceOptions.size || agent.active;
   $("pause-all").textContent = resumeAll ? "全部继续" : "全部暂停";
   $("pause-all").dataset.action = resumeAll ? "resume" : "pause";
   $("pause-all").disabled = $("stop-all").disabled = busy || !(anyRunning || anyPaused);
   $("device-picker").disabled = busy || !deviceOptions.size;
-  $("evaluation-window").disabled = $("apply-evaluation-window").disabled = busy;
   $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
   $("confirm-evaluation-cleanup").disabled = $("cancel-evaluation-cleanup").disabled = busy;
   $("start").disabled = busy || !state || running || agentOwnsDevice;
@@ -371,6 +372,7 @@ function setAgent(next) {
   $("agent-panel").hidden = !next.enabled;
   const episode = next.episode;
   $("agent-phase").textContent = agentPhases[episode?.phase] ?? "就绪";
+  $("agent-phase").dataset.phase = episode?.phase ?? "idle";
   const endpoint = episode?.udp_endpoint;
   const sampleText = episode ? `已发送 ${episode.samples}/${episode.target_samples} 帧` : "";
   const caption = episode ? [episode.sensors.map((sensor) => devices[sensor]?.label ?? sensor).join("、"),
@@ -379,9 +381,12 @@ function setAgent(next) {
   const message = episode?.error || caption || "选定设备后开始仿真，到时自动结束并评分。";
   if ($("agent-progress").textContent !== message) $("agent-progress").textContent = message;
   $("agent-progress").classList.toggle("error", Boolean(episode?.error));
+  const bar = $("agent-progress-bar");
+  bar.hidden = !next.active || episode?.phase !== "sending" || !episode.target_samples;
+  if (!bar.hidden) { bar.max = episode.target_samples; bar.value = episode.samples; }
   $("active-algorithm").textContent = episode && next.active ? `本轮算法：${episode.detector?.algorithm ?? "—"}` :
     `当前算法：${next.detector?.algorithm ?? "—"}`;
-  $("agent-devices-label").textContent = next.detector?.adapter === "agent" ? "参与设备（只选 Agent 已配置的设备）" : "参与设备";
+  $("agent-devices").title = next.detector?.adapter === "agent" ? "只选择 Agent 已配置的设备" : "";
   $("agent-connection").hidden = !endpoint;
   if (endpoint) $("agent-endpoint").textContent = `UDP ${endpoint.host}:${endpoint.port}`;
   $("agent-result").hidden = !episode?.evaluation_url;
@@ -392,14 +397,12 @@ function setAgent(next) {
   else $("agent-result").removeAttribute("href");
   const metric = episode?.metrics;
   const format = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : "—";
-  $("agent-metrics").hidden = !metric;
-  if (metric) {
-    $("performance-title").textContent = metric.final ? "最终性能" : "实时性能";
-    $("metric-cpu").textContent = format(metric.cpu_percent);
-    $("metric-memory").textContent = format(metric.peak_rss_mib);
-    $("metric-throughput").textContent = format(metric.channel_points_per_second);
-    $("metric-latency").textContent = format(metric.point_processing_ms?.p95, 2);
-  }
+  $("agent-metrics").hidden = !metric && (!next.enabled || (episode?.detector ?? next.detector)?.adapter !== "agent");
+  $("performance-state").textContent = metric ? (next.active && !metric.final ? "随运行更新" : "最近一次读数") : "等待检测器上报";
+  $("metric-cpu").textContent = format(metric?.cpu_percent);
+  $("metric-memory").textContent = format(metric?.peak_rss_mib);
+  $("metric-throughput").textContent = format(metric?.channel_points_per_second);
+  $("metric-latency").textContent = format(metric?.point_processing_ms?.p95, 2);
   $("agent-alert").hidden = !episode || !["sending", "finishing", "scoring", "completed"].includes(episode.phase);
   if (episode) $("agent-alert").textContent = `检测告警：${episode.prediction_count ?? episode.alert_count ?? 0} 条` +
     (episode.latest_alert ? ` · 最近 ${episode.latest_alert.channel}（${episode.latest_alert.kind === "closed" ? "已关闭" : "打开"}）` : "");
@@ -650,6 +653,7 @@ function workspaceLink(tab, id) {
 function showTab(tab, id = null, updateUrl = true) {
   activeTab = tab === "evaluator" ? "evaluator" : "generator";
   if (id || !updateUrl) evaluationId = id;
+  $("workspace-section").textContent = `实验工作台 / ${activeTab === "evaluator" ? "评估器" : "生成器"}`;
   for (const name of ["generator", "evaluator"]) {
     $(`${name}-view`).hidden = name !== activeTab;
     const button = $(`tab-${name}`);
@@ -673,7 +677,10 @@ $("tab-generator").onclick = () => showTab("generator");
 $("tab-evaluator").onclick = () => showTab("evaluator");
 $("toggle-sidebar").onclick = () => {
   const collapsed = $("project-shell").classList.toggle("collapsed");
-  $("toggle-sidebar").textContent = collapsed ? "展开侧栏" : "收起侧栏";
+  const label = collapsed ? "展开侧栏" : "收起侧栏";
+  $("toggle-sidebar").querySelector("span").textContent = label;
+  $("toggle-sidebar").title = label;
+  $("toggle-sidebar").setAttribute("aria-label", label);
   $("toggle-sidebar").setAttribute("aria-expanded", String(!collapsed));
 };
 window.addEventListener("popstate", restoreTab);
@@ -681,31 +688,52 @@ window.addEventListener("popstate", restoreTab);
 function showEvaluation(entry) {
   const frame = $("evaluation-detail");
   frame.hidden = !entry?.url;
+  $("evaluation-empty").hidden = !frame.hidden;
   if (!entry?.url) {
-    frame.removeAttribute("src");
+    if (frame.hasAttribute("src")) frame.removeAttribute("src");
+    frame.style.removeProperty("height");
     return;
   }
   const url = new URL(entry.url, location.href);
   url.searchParams.set("embed", "1");
-  if (frame.src !== url.href) frame.src = url.href;
+  if (frame.src !== url.href) {
+    frame.style.removeProperty("height");
+    frame.src = url.href;
+  }
 }
 
+window.addEventListener("message", (event) => {
+  const frame = $("evaluation-detail");
+  if (frame.hidden || !frame.hasAttribute("src") || event.source !== frame.contentWindow) return;
+  const url = new URL(frame.src);
+  const {type, evaluationId: id, height} = event.data ?? {};
+  if (event.origin !== url.origin || type !== "esa:embedded-height" || id !== url.searchParams.get("evaluation_id")
+      || !Number.isFinite(height) || height < 1) return;
+  frame.style.height = `${Math.ceil(height)}px`;
+});
+
 const pageSize = 20;
+const evaluationStatuses = {waiting: "等待数据", scoring: "评分中", completed: "已评分", incomplete: "数据不完整", failed: "评分失败"};
+
+function evaluationLabel(entry) {
+  const timestamp = new Date(entry.start_s * 1000).toLocaleString("zh-CN");
+  const sensors = entry.sensors ?? [entry.sensor];
+  const device = sensors.length > 1 ? `${sensors.length} 台设备` : devices[sensors[0]]?.label ?? sensors[0];
+  return [timestamp, device, entry.detector_version, entry.status !== "completed" && evaluationStatuses[entry.status]].filter(Boolean).join(" · ");
+}
+
 async function refreshEvaluations() {
   if (activeTab !== "evaluator") return;
   const serial = ++evaluationRefresh;
-  const params = new URLSearchParams(evaluationFilters);
-  params.set("limit", pageSize); params.set("offset", evaluationOffset);
-  const result = await request(`/api/evaluations?${params}`);
+  const result = await request(`/api/evaluations?limit=${pageSize}&offset=${evaluationOffset}`);
   if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
+  if (!result.records.length && evaluationOffset > 0) {
+    evaluationOffset = Math.max(0, evaluationOffset - pageSize);
+    return refreshEvaluations();
+  }
   evaluationsEnabled = result.enabled;
-  $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
-  const seconds = result.report_seconds;
-  $("evaluation-window-form").hidden = seconds == null;
-  if (seconds != null && !windowEdited) $("evaluation-window").value = seconds;
-  const status = {waiting: "等待数据", scoring: "评分中", completed: "已评分", incomplete: "数据不完整", failed: "评分失败"};
-  $("evaluation-status").textContent = !result.enabled ? "自动评估未启用" : result.records.length ?
-    `第 ${Math.floor(evaluationOffset / pageSize) + 1} 页 · 点击一条记录查看 ESA 详情` : "暂无符合条件的评估记录";
+  controls();
+  $("evaluation-nav").hidden = !result.has_more && evaluationOffset === 0;
   $("evaluation-prev").disabled = evaluationOffset < pageSize;
   $("evaluation-next").disabled = !result.has_more;
   let current = result.records.find((entry) => entry.id === evaluationId);
@@ -713,74 +741,39 @@ async function refreshEvaluations() {
     current = await request(`/api/evaluations/${encodeURIComponent(evaluationId)}`).catch(() => null);
     if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
   }
-  current ??= result.records.find((entry) => entry.url);
-  evaluationId = current?.id ?? null;
+  current ??= result.records.find((entry) => entry.url) ?? result.records[0];
   showEvaluation(current);
-  const signature = JSON.stringify([evaluationId, result.records]);
-  if (signature === evaluationSignature) return;
-  evaluationSignature = signature;
-  $("evaluations").replaceChildren(...result.records.map((entry) => {
-    const row = document.createElement("tr"), metrics = entry.metrics;
-    const summary = metrics ? `检出 ${metrics.detected_count} / 漏报 ${metrics.missed_count} / 误报 ${metrics.false_positive_count} · F0.5 ${metrics.f0_5 == null ? "不适用" : metrics.f0_5.toFixed(3)}` :
-      `${status[entry.status]}${entry.error ? `：${entry.error}` : ""}`;
-    row.classList.toggle("selected-result", entry.id === evaluationId);
-    for (const text of [`${new Date(entry.start_s * 1000).toLocaleString("zh-CN")} · ${(entry.end_s - entry.start_s).toFixed(1)} 秒`,
-        (entry.sensors ?? [entry.sensor]).map((name) => devices[name]?.label ?? name).join("、"),
-        entry.detector_version ?? "未知", summary]) {
-      row.insertCell().textContent = text;
-    }
-    const cell = row.insertCell();
-    if (entry.url) {
-      const link = document.createElement("a");
-      link.href = workspaceLink("evaluator", entry.id); link.textContent = "查看详情";
-      link.onclick = (event) => { event.preventDefault(); showTab("evaluator", entry.id); };
-      cell.append(link);
-    } else if (["failed", "incomplete"].includes(entry.status)) {
-      const button = document.createElement("button");
-      button.textContent = "重试";
-      button.onclick = () => act(async () => {
-        await request(`/api/evaluations/${encodeURIComponent(entry.id)}/retry`, {});
-        await refreshEvaluations();
-      });
-      cell.append(button);
-    }
-    return row;
-  }));
+  if (!current?.url) {
+    $("evaluation-status").textContent = current ? evaluationStatuses[current.status] ?? "等待评估" :
+      result.enabled ? "暂无评估记录" : "自动评估未启用";
+    $("evaluation-message").textContent = current ? current.error || "评估完成后，曲线和评分会显示在这里。" :
+      result.enabled ? "在生成器完成一次仿真，即可在这里查看结果。" : "请从实验控制台进入已配置评估的实验。";
+    const retry = $("evaluation-retry");
+    retry.hidden = !["failed", "incomplete"].includes(current?.status);
+    retry.onclick = retry.hidden ? null : () => act(async () => {
+      await request(`/api/evaluations/${encodeURIComponent(current.id)}/retry`, {});
+      await refreshEvaluations();
+    });
+  }
+  const choices = result.records.map((entry) => [entry.id, evaluationLabel(entry)]);
+  if (current && !choices.some(([id]) => id === current.id)) choices.unshift([current.id, evaluationLabel(current)]);
+  const signature = JSON.stringify(choices);
+  const picker = $("evaluation-picker");
+  if (signature !== evaluationSignature) {
+    evaluationSignature = signature;
+    options(picker, choices.length ? choices : [["", "暂无记录"]]);
+  }
+  picker.disabled = !choices.length;
+  if (picker.value !== (current?.id ?? "")) picker.value = current?.id ?? "";
 }
 
-$("evaluation-filter").onsubmit = (event) => {
-  event.preventDefault();
-  const sensor = $("evaluation-sensor").value, algorithm = $("evaluation-algorithm").value.trim();
-  const start = Date.parse($("evaluation-from").value) / 1000, end = Date.parse($("evaluation-to").value) / 1000;
-  if (Number.isFinite(start) && Number.isFinite(end) && end <= start) { say("结束时间应晚于开始时间。", true); return; }
-  say("");
-  evaluationFilters = new URLSearchParams();
-  if (sensor) evaluationFilters.set("sensor", sensor);
-  if (algorithm) evaluationFilters.set("algorithm", algorithm);
-  if (Number.isFinite(start)) evaluationFilters.set("start", start);
-  if (Number.isFinite(end)) evaluationFilters.set("end", end);
-  evaluationOffset = 0; evaluationId = null;
-  history.replaceState(null, "", workspaceLink("evaluator"));
-  refreshEvaluations().catch((e) => say(e.message, true));
-};
+$("evaluation-picker").onchange = (event) => showTab("evaluator", event.target.value);
 for (const [id, step] of [["evaluation-prev", -1], ["evaluation-next", 1]]) $(id).onclick = () => {
   evaluationOffset = Math.max(0, evaluationOffset + step * pageSize);
   evaluationId = null;
   history.replaceState(null, "", workspaceLink("evaluator"));
   refreshEvaluations().catch((e) => say(e.message, true));
 };
-
-$("evaluation-window").addEventListener("input", () => { windowEdited = true; });
-$("evaluation-window-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  act(async () => {
-    const {report_seconds} = await request("/api/evaluations/window", {report_seconds: $("evaluation-window").valueAsNumber});
-    windowEdited = false;
-    $("evaluation-window").value = report_seconds;
-    await refreshEvaluations();
-    say(`本地检测窗口已设为 ${report_seconds} 秒。`);
-  });
-});
 
 function updateCleanupScope() {
   const range = $("evaluation-cleanup-scope").value === "range";
@@ -835,10 +828,11 @@ request("/api/devices").then((catalogue) => {
   const entries = Object.entries(devices);
   if (!entries.length) throw new Error("没有可用的设备。");
   for (const [sensor, device] of entries) {
-    $("evaluation-sensor").append(new Option(device.label, sensor));
     const label = document.createElement("label"), input = document.createElement("input");
+    const text = document.createElement("span");
     input.type = "checkbox"; input.value = sensor; input.checked = sensor === "gyroscope";
-    label.append(input, ` ${device.label}`);
+    text.textContent = device.label;
+    label.append(input, text);
     $("agent-device-list").append(label);
   }
   options($("device-picker"), entries.map(([name, device]) => [name, device.label]));

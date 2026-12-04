@@ -151,6 +151,16 @@
     const state=page().meta||{},hash=location.hash.slice(1);
     show(state.is_post?state.active_module:names.includes(hash)?hash:state.active_module||names[0],
          {openLatest:!state.is_post && hash==='curves' && !location.search});
+    if(document.body.classList.contains('workspace-embedded') && window.parent!==window && document.referrer){
+      const origin=new URL(document.referrer).origin;
+      const evaluationId=new URLSearchParams(location.search).get('evaluation_id');
+      const main=document.querySelector('.workspace-main');
+      // Measure content rather than the viewport so smaller tabs can shrink the frame again.
+      new ResizeObserver(()=>{
+        const height=main.getBoundingClientRect().height;
+        if(height>0)window.parent.postMessage({type:'esa:embedded-height',evaluationId,height},origin);
+      }).observe(main);
+    }
   }
   window.ESAWorkspace={show,status,invalidate,applyResponse,get active(){return active;}};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();

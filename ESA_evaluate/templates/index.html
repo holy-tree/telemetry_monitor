@@ -18,7 +18,20 @@
 <body class="workspace-layout{% if embedded %} workspace-embedded{% endif %}">
 {% if not embedded %}<header><div class="container brand"><span class="brand-mark">ESA</span><div><strong>异常检测评测台</strong><small>ANOMALY EVALUATION · LOCAL PROTOTYPE</small></div>{% if simulation %}<a class="brand-link" href="{{ monitor_url }}">返回遥测监测</a>{% else %}<a class="brand-link" href="#leaderboard" data-module-link="leaderboard">排行榜</a>{% endif %}<span class="badge">EVENT-WISE F<sub>0.5</sub></span></div></header>{% endif %}
 <main class="container workspace-main">
+  {% if embedded and simulation %}
+  <section class="intro embed-intro">
+    <div><h1>仿真评估 · {{ sensor_labels.get(simulation.sensor, simulation.sensor) }}</h1><p>{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }} · {{ simulation.sample_count }} 帧</p></div>
+  </section>
+  <dl class="embed-score">
+    <div><dt>总体 F<sub>0.5</sub></dt><dd>{{ result.metrics.f0_5|score }}</dd></div>
+    <div><dt>召回率</dt><dd>{{ result.metrics.recall|score_percent }}</dd></div>
+    <div><dt>检出</dt><dd>{{ result.metrics.detected_count }}</dd></div>
+    <div><dt>漏报</dt><dd>{{ result.metrics.missed_count }}</dd></div>
+    <div><dt>误报</dt><dd>{{ result.metrics.false_positive_count }}</dd></div>
+  </dl>
+  {% else %}
   <section class="intro"><div>{% if simulation %}<p class="eyebrow">TELEMETRY MONITOR · SIMULATION</p><h1>仿真评估 · {{ simulation.sensor }}</h1><p>{{ simulation.manifest.simulator }} · 报告 {{ simulation.manifest.episode_id }} · {{ simulation.sample_count }} 帧</p>{% else %}<p class="eyebrow">ESA ANOMALY DATASET</p><h1>从预测区间，到事件发现能力。</h1><p>逐通道独立评分，总体取通道宏平均。支持手动输入与 CSV／JSON 批量评测。</p>{% endif %}</div>{% if not simulation %}<div class="intro-stat"><b>03</b><span>MISSIONS · ONE METRIC</span></div>{% endif %}</section>
+  {% endif %}
   <div id="workspace" class="workspace-shell">
   {% set modules = [('curves','曲线分析'),('results','指标结果')] if simulation else [('protocol','评测协议'),('submit','提交预测'),('validation','校验预览'),('results','指标结果'),('curves','曲线分析'),('leaderboard','排行榜')] %}
   <nav id="module-nav" class="module-nav" role="tablist" aria-label="功能模块">{% for key,label in modules %}<button type="button" id="module-tab-{{ key }}" role="tab" data-module-target="{{ key }}" aria-controls="module-{{ key }}" aria-selected="{{ 'true' if active_module == key else 'false' }}" tabindex="{{ '0' if active_module == key else '-1' }}">{{ label }}</button>{% endfor %}</nav>
@@ -71,19 +84,50 @@
   {% endif %}
   {% macro visualization() %}
   <section id="raw-visualization" class="panel" aria-labelledby="raw-chart-title">
-    <div class="section-heading"><h2 id="raw-chart-title"><span>05</span> 原始数据曲线与检测区间</h2><span class="badge {{ 'demo' if source == 'demo' else '' }}">{{ '仿真遥测 · 已归档' if simulation else ('演示合成序列 · 非真实 ESA' if source == 'demo' else '真实 ESA 原始序列') }}</span></div>
+    <div class="section-heading"><h2 id="raw-chart-title">{% if not embedded %}<span>05</span>{% endif %} 原始数据曲线与检测区间</h2><span class="badge {{ 'demo' if source == 'demo' else '' }}">{{ '仿真遥测 · 已归档' if simulation else ('演示合成序列 · 非真实 ESA' if source == 'demo' else '真实 ESA 原始序列') }}</span></div>
     <div class="chart-toolbar">
-      <details class="chart-channel-picker"><summary>选择通道 · <span id="chart-channel-count">1</span> 个</summary><div class="channel-picker-body"><input id="chart-channel-search" type="search" placeholder="搜索通道" aria-label="搜索图表通道"><div id="chart-channels" class="channel-options">{% for c in dataset.channels %}<label><input type="checkbox" value="{{ c }}" {{ 'checked' if c == chart.channel }}>{{ c }}</label>{% endfor %}</div><div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选</button><button type="button" id="chart-select-first" class="quiet">仅保留首个</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div></div></details>
+      {% set grouped = channel_groups and channel_groups|length > 1 %}
+      <details class="chart-channel-picker{% if grouped %} grouped-picker{% endif %}">
+        <summary>{{ '传感器 / 通道' if grouped else '选择通道' }} · <span id="chart-channel-count">1</span> 个</summary>
+        <div class="channel-picker-body">
+          {% if grouped %}
+          <div class="channel-picker-grid">
+            <div class="channel-sensors" role="group" aria-label="传感器">
+              <p>传感器</p>
+              {% for group in channel_groups %}<button type="button" data-sensor-target="{{ group.id }}" aria-controls="channel-group-{{ group.id }}" aria-pressed="false"><span>{{ group.label }}</span><span class="channel-sensor-count" aria-label="已勾选 0 个通道">0</span></button>{% endfor %}
+            </div>
+            <div id="chart-channels" class="grouped-channel-options">
+              {% for group in channel_groups %}
+              <div id="channel-group-{{ group.id }}" data-channel-group="{{ group.id }}" class="channel-options" role="group" aria-labelledby="channel-heading-{{ group.id }}" hidden>
+                <div class="channel-group-heading"><strong id="channel-heading-{{ group.id }}">{{ group.label }}</strong><span>{{ group.channels|length }} 个通道</span></div>
+                {% for c in group.channels %}<label class="channel-option" title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id == chart.channel }}><span>{{ c.label }}</span><small>{{ c.unit }}</small></label>{% endfor %}
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+          <div class="channel-picker-footer">
+            <span id="chart-channel-draft" role="status">已勾选 1 个</span>
+            <div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选此设备</button><button type="button" id="chart-clear-group" class="quiet">清空此设备</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div>
+          </div>
+          {% else %}
+          <input id="chart-channel-search" type="search" placeholder="搜索通道" aria-label="搜索图表通道">
+          <div id="chart-channels" class="channel-options">{% if channel_groups %}{% for c in channel_groups[0].channels %}<label title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id == chart.channel }}>{{ c.label }} <small>{{ c.unit }}</small></label>{% endfor %}{% else %}{% for c in dataset.channels %}<label><input type="checkbox" value="{{ c }}" {{ 'checked' if c == chart.channel }}>{{ c }}</label>{% endfor %}{% endif %}</div>
+          <div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选</button><button type="button" id="chart-select-first" class="quiet">仅保留首个</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div>
+          {% endif %}
+        </div>
+      </details>
       <label>快捷视野（滚轮连续缩放）<select id="chart-scale"><option value="custom">连续视窗</option><option value="full">{{ '完整评分窗口' if simulation else '全部历史' }}</option>{% if simulation %}<option value="30s">30 秒</option><option value="10s">10 秒</option><option value="5s">5 秒</option><option value="1s">1 秒</option>{% else %}<option value="year">约一年</option><option value="month">约一月</option><option value="week">约一周</option><option value="day">约一天</option><option value="hour">约一小时</option>{% endif %}</select></label>
       <label>定位时间 · {{ '本地时间' if simulation else 'UTC' }}<input type="datetime-local" step="{{ '0.001' if simulation else '1' }}" id="chart-date"></label>
       <div class="chart-navigation"><button type="button" id="chart-previous" class="secondary">← 平移</button><button type="button" id="chart-next" class="secondary">平移 →</button><button type="button" id="chart-refresh" class="secondary">重新加载</button></div>
     </div>
+    {% if embedded %}<details class="embed-chart-options"><summary>显示与平滑设置</summary>{% endif %}
     <div class="chart-toolbar chart-processing"><label>显示处理<select id="chart-display"><option value="auto">自动：远景聚合／近景原始</option><option value="raw">原始折线（保极值抽样）</option><option value="aggregate">时间桶中位数 + 范围带</option><option value="moving">时间窗移动平均</option><option value="kernel">高斯核平滑</option></select></label><label>平滑窗口／带宽（秒）<input id="chart-bandwidth" type="number" min="0.001" step="any" placeholder="空为视窗跨度的 1/50"></label><label>多通道纵轴<select id="chart-layout"><option value="normalized">参考标准化叠加</option><option value="raw">原始值叠加（注意单位）</option><option value="lanes">分通道泳道</option></select></label><label class="checkbox"><input id="chart-extrema" type="checkbox" checked>显示极值包络</label><label class="checkbox"><input id="chart-event-colors" type="checkbox" checked>单通道按事件类别着色</label></div>
+    {% if embedded %}</details>{% endif %}
     <div class="chart-checkpoints"><button type="button" id="chart-pred-previous" class="secondary" disabled>上一预测 K</button><button type="button" id="chart-pred-next" class="secondary" disabled>下一预测 J</button><button type="button" id="chart-pred-focus" class="secondary" disabled>聚焦当前检查点</button><button type="button" id="chart-back" class="quiet" disabled>返回上一视图</button><span id="chart-checkpoint-status" class="muted">评测后可导航已选通道的预测区间。</span></div>
-    <div class="chart-legend"><span class="anomaly-key">Anomaly（红色斜线 · 起止虚线）</span><span class="rare-gap-key">Rare Event／Communication Gap（黄色斜线 · 起止虚线）</span><span class="detection-key">算法预测（绿色带）</span><span class="range-key">P5–P95 波动带／可选极值包络</span><span>事件按类别配色；灰底为本次评分范围之外。</span></div>
-    <div id="chart-channel-legend" class="chart-channel-legend" role="group" aria-label="通道颜色图例"></div><p id="chart-highlight-status" class="muted" aria-live="polite">悬停通道图例可浮起加粗对应曲线。</p>
+    <div class="chart-legend"><span class="anomaly-key">{{ '真实异常' if embedded else 'Anomaly（红色斜线 · 起止虚线）' }}</span><span class="rare-gap-key">{{ '罕见事件／通信中断' if embedded else 'Rare Event／Communication Gap（黄色斜线 · 起止虚线）' }}</span><span class="detection-key">{{ '算法预测' if embedded else '算法预测（绿色带）' }}</span><span class="range-key">{{ 'P5–P95 波动带' if embedded else 'P5–P95 波动带／可选极值包络' }}</span>{% if not embedded %}<span>事件按类别配色；灰底为本次评分范围之外。</span>{% endif %}</div>
+    <div id="chart-channel-legend" class="chart-channel-legend" role="group" aria-label="通道颜色图例"></div><p id="chart-highlight-status" class="muted{% if embedded %} visually-hidden{% endif %}" aria-live="polite">悬停通道图例可浮起加粗对应曲线。</p>
     <div class="chart-event-controls"><div id="chart-event-legend" class="chart-event-legend" role="group" aria-label="事件颜色图例"></div><button type="button" id="chart-default" class="secondary">返回默认视图</button></div>
-    <p class="muted">悬停事件标签：下方对应的真实标签片段浮起突出显示；移开恢复。点击：{{ '聚焦该仿真事件' if simulation else '跳到事件起始日，并缩小为当天居中的日视窗（UTC）' }}。</p><p id="chart-event-navigation" class="muted" role="status" aria-live="polite" hidden></p>
+    {% if not embedded %}<p class="muted">悬停事件标签：下方对应的真实标签片段浮起突出显示；移开恢复。点击：{{ '聚焦该仿真事件' if simulation else '跳到事件起始日，并缩小为当天居中的日视窗（UTC）' }}。</p>{% endif %}<p id="chart-event-navigation" class="muted" role="status" aria-live="polite" hidden></p>
     <p id="chart-status" class="muted" role="status" aria-live="polite">正在读取当前时间窗口。{% if not simulation %}真实通道首次加载需要解压一个通道文件。{% endif %}</p>
     <div id="chart-error" class="alert error" role="alert" hidden></div>
     <div class="raw-chart-scroll" tabindex="0" aria-label="原始曲线，可横向滚动">
@@ -113,7 +157,7 @@
   {% endif %}
   <div id="module-results" class="module-panel" data-module="results" role="tabpanel" aria-labelledby="module-tab-results" {{ 'hidden' if active_module != 'results' }}>
   {% if result %}
-  <section id="evaluation-result" class="panel results"><div class="section-heading"><h2><span>04</span> 评测结果</h2><span class="badge">{% if simulation %}仿真 · {{ simulation.sensor }}{% else %}{{ mission }} · {{ result.config.version }} · {{ '演示' if source == 'demo' else '真实标签' }}{% endif %}</span></div>
+  <section id="evaluation-result" class="panel results"><div class="section-heading"><h2>{% if not embedded %}<span>04</span>{% endif %} 评测结果</h2><span class="badge">{% if simulation %}仿真 · {{ simulation.sensor }}{% else %}{{ mission }} · {{ result.config.version }} · {{ '演示' if source == 'demo' else '真实标签' }}{% endif %}</span></div>
     {% if simulation %}
     <p class="muted">{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }}（本地时间） · {{ dataset.channels|length }} 个目标通道 · 评估 ID {{ simulation.id }}</p>
     {% else %}
@@ -140,13 +184,15 @@
   <div class="module-empty" data-module-empty {{ 'hidden' if result }}><p>尚未生成评测结果。</p><button type="button" class="secondary" data-module-link="submit">前往提交预测</button></div>
   </div>
   <div id="module-curves" class="module-panel" data-module="curves" role="tabpanel" aria-labelledby="module-tab-curves" {{ 'hidden' if active_module != 'curves' }}>
+  {% if not embedded %}
   <section class="panel" aria-label="仿真记录选择">
     <div class="chart-toolbar">
-      {% if not embedded %}<label>仿真评估记录<select id="simulation-picker" data-url="{{ url_for('simulations.catalogue') }}" data-selected="{{ simulation.id if simulation else '' }}" data-sensor="{{ simulation.sensor if simulation else '' }}" disabled><option>正在加载…</option></select></label>{% endif %}
+      <label>仿真评估记录<select id="simulation-picker" data-url="{{ url_for('simulations.catalogue') }}" data-selected="{{ simulation.id if simulation else '' }}" data-sensor="{{ simulation.sensor if simulation else '' }}" disabled><option>正在加载…</option></select></label>
       {% if simulation %}<button type="button" class="secondary" data-module-link="results">查看指标</button>{% endif %}
     </div>
     {% if simulation %}<p class="muted">{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }}（本地时间） · 检出 {{ result.metrics.detected_count }} / {{ result.metrics.event_count }} · 漏报 {{ result.metrics.missed_count }} · 误报 {{ result.metrics.false_positive_count }} · F0.5 {{ result.metrics.f0_5|score }}</p>{% endif %}
   </section>
+  {% endif %}
   {% if chart %}{{ visualization() }}{% endif %}
   <div class="module-empty" data-module-empty {{ 'hidden' if chart }}><p>确认评测协议后可查看原始曲线。</p><button type="button" class="secondary" data-module-link="protocol">前往评测协议</button></div>
   </div>

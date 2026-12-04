@@ -19,6 +19,10 @@
   const domain = [Date.parse(page.chart.navigation_start || page.chart.start), Date.parse(page.chart.navigation_end || page.chart.end)];
   const minSpan = Math.min(simulation ? 100 : 1000, domain[1]-domain[0]);
   const allBoxes = [...document.querySelectorAll('#chart-channels input[type=checkbox]')];
+  const picker = document.querySelector('.chart-channel-picker'), search = $('chart-channel-search');
+  const sensorButtons = [...picker.querySelectorAll('[data-sensor-target]')];
+  const sensorGroups = [...picker.querySelectorAll('[data-channel-group]')];
+  let activeSensor = null;
   let selected = allBoxes.filter(b => b.checked).map(b => b.value);
   let data = null, controller = null, serial = 0, timer = null, frame = null, stale = false;
   let checkpoints = [], checkpointIndex = -1, needCheckpoints = true, history = [];
@@ -502,15 +506,45 @@
   function endOverview(event){if(!overviewDrag)return;overviewDrag=null;if(overview.hasPointerCapture(event.pointerId))overview.releasePointerCapture(event.pointerId);schedule(0);}
   overview.addEventListener('pointerup',endOverview);overview.addEventListener('pointercancel',endOverview);
 
-  function countChannels(){ $('chart-channel-count').textContent=allBoxes.filter(b=>b.checked).length; }
+  const marked = () => allBoxes.filter(box=>box.checked);
+  const currentBoxes = () => sensorGroups.length ? allBoxes.filter(box=>box.closest('[data-channel-group]').dataset.channelGroup===activeSensor) : allBoxes;
+  function countChannels(){
+    const checked = marked(), count = checked.length;
+    $('chart-channel-count').textContent = sensorGroups.length ? selected.length : count;
+    if (!sensorGroups.length) return;
+    $('chart-channel-draft').textContent = `共勾选 ${count} 个通道`;
+    $('chart-apply-channels').disabled = !count;
+    $('chart-clear-group').disabled = !currentBoxes().some(box=>box.checked);
+    $('chart-select-all').disabled = currentBoxes().every(box=>box.checked);
+    for (const button of sensorButtons) {
+      const n = checked.filter(box=>box.closest('[data-channel-group]').dataset.channelGroup===button.dataset.sensorTarget).length;
+      const badge = button.querySelector('.channel-sensor-count');
+      badge.textContent = n;
+      badge.setAttribute('aria-label', `已勾选 ${n} 个通道`);
+    }
+  }
+  function showSensor(sensor){
+    if (!sensorGroups.length) return;
+    activeSensor = sensor ?? sensorGroups[0].dataset.channelGroup;
+    for (const button of sensorButtons) button.setAttribute('aria-pressed', String(button.dataset.sensorTarget===activeSensor));
+    for (const group of sensorGroups) group.hidden = group.dataset.channelGroup!==activeSensor;
+    countChannels();
+  }
+  showSensor(marked()[0]?.closest('[data-channel-group]')?.dataset.channelGroup);
+  sensorButtons.forEach(button=>button.addEventListener('click',()=>{if(!stale)showSensor(button.dataset.sensorTarget);}));
   allBoxes.forEach(b=>b.addEventListener('change',countChannels));
-  $('chart-channel-search').addEventListener('input',event=>{const text=event.target.value.toLowerCase();allBoxes.forEach(b=>{b.parentElement.hidden=!b.value.toLowerCase().includes(text);});});
-  $('chart-select-all').addEventListener('click',()=>{allBoxes.forEach(b=>{b.checked=true;});countChannels();});
-  $('chart-select-first').addEventListener('click',()=>{const first=allBoxes.find(b=>b.checked)||allBoxes[0];allBoxes.forEach(b=>{b.checked=b===first;});countChannels();});
+  search?.addEventListener('input',event=>{const text=event.target.value.trim().toLowerCase();allBoxes.forEach(b=>{b.parentElement.hidden=!(b.value.toLowerCase().includes(text)||b.parentElement.textContent.toLowerCase().includes(text));});});
+  $('chart-select-all').addEventListener('click',()=>{currentBoxes().forEach(b=>{b.checked=true;});countChannels();});
+  $('chart-clear-group')?.addEventListener('click',()=>{currentBoxes().forEach(b=>{b.checked=false;});countChannels();});
+  $('chart-select-first')?.addEventListener('click',()=>{const first=marked()[0]||allBoxes[0];allBoxes.forEach(b=>{b.checked=b===first;});countChannels();});
+  const summary = picker.querySelector('summary');
+  picker.addEventListener('keydown',event=>{if(event.key==='Escape'&&picker.open){picker.open=false;summary.focus();}});
   $('chart-apply-channels').addEventListener('click',()=>{
-    const names=allBoxes.filter(b=>b.checked).map(b=>b.value);if(!names.length){error.textContent='请至少选择一个通道。';error.hidden=false;return;}
+    const names=marked().map(b=>b.value);if(!names.length){error.textContent='请至少选择一个通道。';error.hidden=false;return;}
     selected=names;needCheckpoints=true;checkpoints=[];checkpointIndex=-1;activeEvent=null;hoveredChannel=null;pinnedChannel=null;data=null;
-    document.querySelector('.chart-channel-picker').open=false;schedule(0);renderSoon();
+    countChannels();
+    if(picker.open){picker.open=false;summary.focus();}
+    schedule(0);renderSoon();
   });
   preset.addEventListener('change',()=>{
      if(preset.value==='custom')return;remember();const lengths={year:366*DAY,month:30*DAY,week:7*DAY,day:DAY,hour:3600000,'30s':30000,'10s':10000,'5s':5000,'1s':1000};
@@ -538,9 +572,11 @@
     $('chart-channel-legend').replaceChildren();$('chart-event-legend').replaceChildren();status.textContent='输入或评分配置已改变，旧图表与预测已失效；重新提交后恢复浏览。';
   },{signal:lifecycle.signal});
   instance={selectChannel(channel){
-      if(stale||!allBoxes.some(box=>box.value===channel))return;
+      const target=allBoxes.find(box=>box.value===channel);
+      if(stale||!target)return;
       allBoxes.forEach(box=>{box.checked=box.value===channel;});
-      $('chart-channel-search').value='';allBoxes.forEach(box=>{box.parentElement.hidden=false;});
+      if(search){search.value='';allBoxes.forEach(box=>{box.parentElement.hidden=false;});}
+      showSensor(target.closest('[data-channel-group]')?.dataset.channelGroup);
       countChannels();
       if(selected.length!==1||selected[0]!==channel)$('chart-apply-channels').click();
     },

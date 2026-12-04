@@ -17,7 +17,7 @@ from werkzeug.utils import secure_filename
 from datasets import BASE, CATEGORIES, DEFAULT_CATEGORY, MISSIONS, DataError, iso, load_config, load_dataset, read_csv, timestamp
 from evaluator import PROTOCOL, evaluate
 from evaluation_api import evaluate_request, unix_timestamp
-from simulation_results import SimulationTelemetry, chart_dataset, load_result, simulations
+from simulation_results import SENSOR_LABELS, SimulationTelemetry, chart_dataset, load_result, simulation_channel_groups, simulations
 from chart_data import build_view, navigation_range
 from telemetry import TelemetryStore
 from validation import parse_csv, parse_json, validate_records
@@ -160,7 +160,8 @@ def create_app(test_config=None):
                                    monitor_url=app.config["TELEMETRY_MONITOR_URL"], result=result,
                                    chart=dict(kind="simulation", token=seal("simulation", evaluation_id), start=start, end=end,
                                               channel=initial["channel"] if initial else dataset["channels"][0]),
-                                    embedded=embedded, active_module=active,
+                                    embedded=embedded, active_module=active, sensor_labels=SENSOR_LABELS,
+                                    channel_groups=simulation_channel_groups(saved["request"]["channels"]),
                                     page_meta=dict(active_module=active, has_result=True))
         values = request.form if request.method == "POST" else request.args
         mission, source = values.get("mission", "Mission1"), values.get("source", "real")

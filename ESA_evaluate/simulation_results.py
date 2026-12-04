@@ -15,6 +15,33 @@ from telemetry import numeric_reference
 
 simulations = Blueprint("simulations", __name__, url_prefix="/simulation-results")
 EVALUATION_ID = re.compile(r"[0-9a-f]{32}")
+SENSOR_LABELS = {
+    "gyroscope": "陀螺仪", "accelerometer": "加速度计", "magnetometer": "磁力计",
+    "star_tracker": "星敏感器", "sun_sensor": "太阳敏感器", "battery": "锂电池",
+}
+AXIS_LABELS = {"gyroscope": "角速度", "accelerometer": "加速度", "magnetometer": "磁场"}
+BATTERY_LABELS = {"soc": "荷电状态 SOC", "current": "电流", "power": "功率", "voltage": "电压"}
+
+
+def simulation_channel_groups(channels):
+    """Display groups for archived channel IDs, including archives without device metadata."""
+    groups = {}
+    for item in channels:
+        channel = item["id"]
+        sensor = next((name for name in SENSOR_LABELS if channel.startswith(name + "_")), "other")
+        key = channel.removeprefix(sensor + "_") if sensor != "other" else channel
+        label = key
+        if sensor in AXIS_LABELS and key in {"x", "y", "z"}:
+            label = f"{key.upper()} 轴{AXIS_LABELS[sensor]}"
+        elif sensor == "star_tracker" and key in {"qw", "qx", "qy", "qz"}:
+            label = f"四元数 {key}"
+        elif sensor == "sun_sensor" and re.fullmatch(r"cell_[0-7]", key):
+            label = f"第 {int(key[-1]) + 1} 路电压"
+        elif sensor == "battery":
+            label = BATTERY_LABELS.get(key, key)
+        groups.setdefault(sensor, []).append(dict(item, label=label, unit="无量纲" if item["unit"] == "1" else item["unit"]))
+    return [dict(id=sensor, label=SENSOR_LABELS.get(sensor, "其他通道"), channels=groups[sensor])
+            for sensor in (*SENSOR_LABELS, "other") if sensor in groups]
 
 
 def result_path(evaluation_id):

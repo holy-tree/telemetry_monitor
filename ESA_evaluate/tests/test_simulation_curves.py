@@ -76,6 +76,31 @@ def test_archived_curves_support_channels_gaps_and_prediction_navigation(client,
     assert client.post("/api/series", json=dict(request, token="invalid")).status_code == 400
 
 
+def test_multi_device_archive_exposes_sensor_groups_and_cross_device_curve_request(client, tmp_path):
+    saved = save_archive(client, tmp_path)
+    saved["sensor"] = "多设备"
+    extra = [dict(id="sun_sensor_cell_0", unit="V"), dict(id="battery_soc", unit="%"),
+             dict(id="custom_reading", unit="1")]
+    payload = saved["request"]
+    payload["channels"].extend(extra)
+    for row in saved["telemetry"]:
+        row["values"].update({channel["id"]: 1.0 for channel in extra})
+    saved["result"] = evaluate_request(payload)
+    (tmp_path / f"{EVALUATION_ID}.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    page = client.get(f"/?evaluation_id={EVALUATION_ID}&embed=1")
+    html = page.get_data(as_text=True)
+    for sensor in ["gyroscope", "sun_sensor", "battery", "other"]:
+        assert f'data-sensor-target="{sensor}"' in html
+        assert f'data-channel-group="{sensor}"' in html
+    assert "第 1 路电压" in html
+    chart = page_data(page)["chart"]
+    response = client.post("/api/series", json=dict(kind="simulation", token=chart["token"],
+                           channels=[CHANNEL, "sun_sensor_cell_0"], view_start=chart["start"], view_end=chart["end"]))
+    assert response.status_code == 200
+    assert [series["channel"] for series in response.json["channels"]] == [CHANNEL, "sun_sensor_cell_0"]
+
+
 def test_project_embedding_scopes_curves_and_downloads(client, tmp_path):
     a, b = "1" * 32, "2" * 32
     archive = tmp_path / "projects" / a / "results"
