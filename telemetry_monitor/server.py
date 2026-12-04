@@ -64,11 +64,10 @@ def public_sample(sample, labels):
     if labels:
         return sample
     public = {k: v for k, v in sample.items() if k not in ("is_anomaly", "faults", "detected_axes")}
-    # Do not expose injection-derived flags as input features on the unlabelled stream.
-    if "context" in public:
-        public["context"] = {k: v for k, v in public["context"].items() if k not in ("charge_limited",)}
-        if public["context"].get("measurement_status") == "dropout":
-            public["context"]["measurement_status"] = "unavailable"
+    # Expose missing measurements without revealing that a dropout was injected.
+    context = public.get("context", {})
+    if context.get("measurement_status") == "dropout":
+        public["context"] = {**context, "measurement_status": "unavailable"}
     return public
 
 

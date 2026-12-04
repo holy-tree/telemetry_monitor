@@ -83,14 +83,6 @@ class BasiliskSensorSource:
         self.channels = self.sensor.channels
         self.unit = self.sensor.unit
 
-    @property
-    def charge_fraction(self):
-        return self.sensor.charge_fraction
-
-    @charge_fraction.setter
-    def charge_fraction(self, value):
-        self.sensor.charge_fraction = value
-
     def read(self, time_s):
         return self.sensor.read(time_s)
 

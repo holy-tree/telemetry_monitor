@@ -53,9 +53,7 @@ DEVICES = {
                                                                ("power", "电池功率", "W", 10),
                                                                ("voltage", "估算包电压", "V", .1))],
                 "faults": {"spike": fault("电流尖峰", ["current"], 3, "A", maximum=100, duration=False),
-                           "stuck": fault("电流读数卡死", ["current"]),
-                           "soc_jump": fault("SOC 读数跳变", ["soc"], 8, "百分点", maximum=100),
-                           "charge_limit": fault("充电能力受限", ["power"], .65, "损失比例")}},
+                           "stuck": fault("电流读数卡死", ["current"])}},
 }
 
 

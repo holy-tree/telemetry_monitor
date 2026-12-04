@@ -35,12 +35,11 @@ class DevicesTest(unittest.TestCase):
         self.assertNotEqual(initial.values["soc"], after_orbit.values["soc"])
         self.assertTrue(isclose(after_orbit.values["current"] * after_orbit.values["voltage"], after_orbit.values["power"]))
 
-    def test_charge_limit_never_raises_pack_charge_ceiling(self):
+    def test_battery_preserves_normal_pack_charge_ceiling(self):
         battery = BatterySource(2, 1, solar_w=4_000)
-        battery.charge_fraction = 0.8
         sample = battery.read(0)
-        self.assertAlmostEqual(sample.reference["power"], -600)
-        self.assertAlmostEqual(sample.values["power"], -480)
+        self.assertAlmostEqual(sample.values["power"], -600)
+        self.assertEqual(sample.reference, sample.values)
 
     def test_star_blindness_and_dropout_are_distinct(self):
         star = SOURCES["star_tracker"](2, 8)
@@ -107,24 +106,23 @@ class OnlineSessionTest(unittest.IsolatedAsyncioTestCase):
                 sim.stop()
                 sim.close_history()
 
-    async def test_charge_limit_reduces_power_and_changes_following_soc(self):
+    async def test_removed_battery_faults_cannot_be_injected(self):
         with TemporaryDirectory() as directory:
-            sim = Simulator(Settings(), CsvRecorder(Path(directory)))
             settings = Settings(sensor="battery", auto_mode="off", sample_rate_hz=1)
+            sim = Simulator(settings, CsvRecorder(Path(directory)))
             try:
                 sim.start(settings)
-                sim.manual(FaultRequest(kind="charge_limit", axis="power", duration_s=3))
-                for _ in range(5):
-                    sim.tick()
-                limited = list(sim.samples)
-                sim.start(settings)
-                for _ in range(5):
-                    sim.tick()
-                normal = list(sim.samples)
-                self.assertGreater(limited[0]["values"]["power"], normal[0]["values"]["power"])
-                self.assertEqual(limited[0]["faults"][0]["channels"], ("power", "current"))
-                self.assertEqual(limited[3]["faults"], [])
-                self.assertLess(limited[4]["values"]["soc"], normal[4]["values"]["soc"])
+                for kind, axis in (("soc_jump", "soc"), ("charge_limit", "power")):
+                    with self.subTest(kind=kind):
+                        with self.assertRaisesRegex(ValueError, f"{kind}/{axis}"):
+                            sim.manual(FaultRequest(kind=kind, axis=axis))
+                        planned = Settings(sensor="battery", auto_mode="off", fault_plan=[
+                            {"kind": kind, "axis": axis, "start_seq": 1},
+                        ])
+                        with self.assertRaisesRegex(ValueError, f"{kind}/{axis}"):
+                            sim.start(planned)
+                sim.tick()
+                self.assertEqual(sim.samples[-1]["faults"], [])
             finally:
                 sim.stop()
                 sim.close_history()

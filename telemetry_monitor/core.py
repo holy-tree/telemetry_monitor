@@ -75,7 +75,6 @@ class Fault:
 
 class AnomalyInjector(Protocol):
     def add(self, seq: int, spec: FaultRequest, source: str) -> Fault: ...
-    def prepare(self, seq: int) -> list[Fault]: ...
     def apply(self, seq: int, values: dict[str, float | None], context: dict | None = None) -> tuple[dict, list[dict]]: ...
 
 
@@ -118,8 +117,7 @@ class FaultInjector:
             raise ValueError(f"故障幅值不能超过 {rule['maximum']}")
         rate = self.cfg.sample_rate_hz
         end = seq + (ceil(spec.duration_s * rate) if rule["duration"] else 1)
-        affected = self.channels if spec.axis == "attitude" else (
-            ("power", "current") if spec.kind == "charge_limit" else (spec.axis,))
+        affected = self.channels if spec.axis == "attitude" else (spec.axis,)
         self.created += 1
         fault = Fault(f"f{self.created}", spec.kind, spec.axis, source, seq, end,
                       self.time_origin + seq / rate, self.time_origin + end / rate,
@@ -144,18 +142,13 @@ class FaultInjector:
         context = context if context is not None else {}
         active = self.prepare(seq)
         # A manual fault wins on its axis if it overlaps an automatic fault.
-        winners = {(f.kind == "charge_limit", f.axis): f for f in sorted(
-            active, key=lambda f: (f.source != "auto", f.start_seq))}
+        winners = {f.axis: f for f in sorted(active, key=lambda f: (f.source != "auto", f.start_seq))}
         measured = values.copy()
         next_held = {}
         effective = set()
         for fault in winners.values():
             axis = fault.axis
             kind = fault.kind
-            if kind == "charge_limit":
-                if context.get("charge_limited"):
-                    effective.add(fault.id)
-                continue
             if kind in ("dropout", "attitude_jump"):
                 if context.get("measurement_status") == "blinded":
                     continue
@@ -180,10 +173,6 @@ class FaultInjector:
             elif kind == "interference":
                 t = (seq - fault.start_seq) / self.cfg.sample_rate_hz
                 measured[axis] = values[axis] + fault.amplitude * cos(2 * pi * .35 * t)
-            elif kind == "soc_jump":
-                measured[axis] = max(0, min(100, values[axis] + fault.amplitude))
-                if measured[axis] == values[axis]:
-                    continue
             else:
                 measured[axis] = values[axis] + fault.amplitude
             effective.add(fault.id)
@@ -351,10 +340,6 @@ class Simulator:
     def tick(self):
         sim_s = self.seq / self.settings.sample_rate_hz
         t_s = self.epoch + sim_s
-        if self.settings.sensor == "battery":
-            active = [f for f in self.injector.prepare(self.seq) if f.kind == "charge_limit"]
-            limit = max(active, key=lambda f: (f.source != "auto", f.start_seq), default=None)
-            self.source.charge_fraction = 1 - limit.amplitude if limit else 1
         reading = self.source.read(sim_s)
         context = reading.context.copy()
         values, faults = self.injector.apply(self.seq, reading.values, context)

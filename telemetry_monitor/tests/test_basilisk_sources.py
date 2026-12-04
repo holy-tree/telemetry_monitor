@@ -20,17 +20,16 @@ class OperatingConditionsTest(unittest.TestCase):
         for seq in range(31):
             self.assertEqual(driven.read(seq / 10), default.read(seq / 10))
 
-    def test_sunlight_controls_battery_power_and_preserves_its_charge_limit(self):
-        battery = SOURCES["battery"](2, 42, solar_w=800, load_w=200, speed=60,
-                                    conditions=lambda t: {"sunlight": 1.0 if t < 1 else 0.0})
+    def test_supplied_sunlight_controls_battery_power(self):
+        sunlight = {0.0: 1.0, 0.5: 0.5, 1.0: 0.0, 1.5: 0.0}
+        battery = SOURCES["battery"](2, 42, solar_w=1_200, load_w=200, speed=60,
+                                    conditions=lambda t: {"sunlight": sunlight[t]})
         initial = battery.read(0)
-        battery.charge_fraction = 0.5
-        limited = battery.read(0.5)
+        partial_sunlight = battery.read(0.5)
         dark = battery.read(1)
         discharged = battery.read(1.5)
         self.assertAlmostEqual(initial.values["power"], -600)
-        self.assertAlmostEqual(limited.values["power"], -300)
-        self.assertTrue(limited.context["charge_limited"])
+        self.assertAlmostEqual(partial_sunlight.values["power"], -400)
         self.assertTrue(dark.context["eclipse"])
         self.assertAlmostEqual(dark.values["power"], 200)
         self.assertLess(discharged.values["soc"], dark.values["soc"])
