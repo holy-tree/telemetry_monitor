@@ -283,7 +283,7 @@ class TelemetryChart {
     const {row, axis} = nearest ?? {};
     const flags = row ? row.faults.filter((fault) => fault.effective !== false && TelemetryChart.affects(fault, axis)) : [];
     if (row) this.dot(x, y, 4.2, flags.length ? this.colors.fault : this.seriesColor(axis, f.metadata[axis]?.index ?? f.axes.indexOf(axis)), true);
-    this.tooltip.querySelector("strong").textContent = row ? label(axis) : "Agent 预测区间";
+    this.tooltip.querySelector("strong").textContent = row ? label(axis) : "检测预测区间";
     const output = this.tooltip.querySelector("output");
     output.hidden = !row;
     if (row) output.textContent = `${row.values[axis].toFixed(7)}${f.unit === "1" ? "" : ` ${f.unit}`}`;

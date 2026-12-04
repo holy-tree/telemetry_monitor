@@ -44,6 +44,7 @@ def main():
     from .server import app, create_app
     from .experiments import Experiments
     from .agent_client import AgentClient
+    from .projects import create_workspace_app
 
     try:
         agent = AgentClient(args.agent_url) if args.agent_url else None
@@ -59,11 +60,12 @@ def main():
     experiment_store = (Experiments(args.run_dir, args.esa_url, report_seconds=args.report_seconds,
                                     local_detector=not args.external_detector, esa_view_url=args.esa_view_url)
                         if args.esa_url else None)
-    if args.udp_host or python or experiment_store:
-        app = create_app(udp_target=(args.udp_host, args.udp_port) if args.udp_host else None,
-                         basilisk_python=python, experiments=experiment_store,
-                         agent=agent, agent_udp_port=args.agent_udp_port,
-                         agent_callback_url=args.agent_callback_url, agent_callback_token=callback_token)
+    options = dict(udp_target=(args.udp_host, args.udp_port) if args.udp_host else None, basilisk_python=python)
+    if experiment_store:
+        app = create_workspace_app(experiment_store, **options, agent=agent, agent_udp_port=args.agent_udp_port,
+                                   agent_callback_url=args.agent_callback_url, agent_callback_token=callback_token)
+    elif args.udp_host or python:
+        app = create_app(**options)
     uvicorn.run(app, host=args.host, port=args.port, timeout_graceful_shutdown=3)
 
 

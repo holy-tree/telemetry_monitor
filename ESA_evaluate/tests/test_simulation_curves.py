@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 from datasets import iso
 from evaluation_api import evaluate_request, unix_timestamp
@@ -73,3 +74,34 @@ def test_archived_curves_support_channels_gaps_and_prediction_navigation(client,
     narrow = client.post("/api/series", json=dict(request, view_end=iso(unix_timestamp(BASE + 1.5, "view_end"))))
     assert narrow.status_code == 200 and narrow.json["channels"][0]["raw_count"] == 2
     assert client.post("/api/series", json=dict(request, token="invalid")).status_code == 400
+
+
+def test_project_embedding_scopes_curves_and_downloads(client, tmp_path):
+    a, b = "1" * 32, "2" * 32
+    archive = tmp_path / "projects" / a / "results"
+    archive.mkdir(parents=True)
+    saved = save_archive(client, archive)
+    client.application.config["SIMULATION_RESULTS_DIR"] = tmp_path / "results"
+    db = sqlite3.connect(archive.parent / "telemetry.sqlite3")
+    try:
+        db.execute("CREATE TABLE reports (id TEXT, status TEXT)")
+        db.execute("INSERT INTO reports VALUES (?, 'completed')", (EVALUATION_ID,))
+        db.commit()
+    finally:
+        db.close()
+
+    headers = {"X-Script-Name": "/esa"}
+    p = f"/projects/{a}"
+    page = client.get(f"{p}/?evaluation_id={EVALUATION_ID}", headers=headers)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert f'name="app-base" content="/esa{p}"' in html
+    assert 'id="simulation-picker"' not in html
+    chart = page_data(page)["chart"]
+    request = dict(token=chart["token"], kind="simulation", channels=[CHANNEL],
+                   view_start=chart["start"], view_end=chart["end"])
+    assert client.post(p + "/api/series", json=request).status_code == 200
+    assert client.post(f"/projects/{b}/api/series", json=request).status_code == 404
+    assert client.get(p + f"/simulation-results/{EVALUATION_ID}/data").json == saved
+    assert client.get(f"/projects/{b}/simulation-results/{EVALUATION_ID}/data").status_code == 404
+    assert client.get(f"/?evaluation_id={EVALUATION_ID}").status_code == 404

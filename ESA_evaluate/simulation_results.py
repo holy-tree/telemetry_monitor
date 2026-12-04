@@ -3,8 +3,10 @@
 import json
 import re
 from pathlib import Path
+import sqlite3
+from contextlib import closing
 
-from flask import Blueprint, abort, current_app, redirect, send_file, url_for
+from flask import Blueprint, abort, current_app, redirect, request, send_file, url_for
 import numpy as np
 
 from datasets import DataError, iso
@@ -18,7 +20,22 @@ EVALUATION_ID = re.compile(r"[0-9a-f]{32}")
 def result_path(evaluation_id):
     if not EVALUATION_ID.fullmatch(evaluation_id):
         abort(404)
-    path = Path(current_app.config["SIMULATION_RESULTS_DIR"]) / f"{evaluation_id}.json"
+    folder = Path(current_app.config["SIMULATION_RESULTS_DIR"]).resolve()
+    project = request.environ.get("esa.project")
+    if project is not None:
+        if project != "legacy":
+            if not EVALUATION_ID.fullmatch(project):
+                abort(404)
+            folder = folder.parent / "projects" / project / "results"
+        db_path = folder.parent / "telemetry.sqlite3"
+        try:
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+                found = db.execute("SELECT 1 FROM reports WHERE id=? AND status='completed'", (evaluation_id,)).fetchone()
+        except sqlite3.Error:
+            abort(404)
+        if not found:
+            abort(404)
+    path = folder / f"{evaluation_id}.json"
     if not path.is_file():
         abort(404)
     return path

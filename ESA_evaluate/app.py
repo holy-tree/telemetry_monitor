@@ -35,6 +35,12 @@ class ScriptNameMiddleware:
         prefix = environ.get("HTTP_X_SCRIPT_NAME", "").strip()
         if prefix:
             environ["SCRIPT_NAME"] = prefix.rstrip("/")
+        path = environ.get("PATH_INFO", "")
+        if path.startswith("/projects/"):
+            project, _, tail = path[len("/projects/"):].partition("/")
+            environ["esa.project"] = project
+            environ["PATH_INFO"] = "/" + tail
+            environ["SCRIPT_NAME"] = environ.get("SCRIPT_NAME", "") + f"/projects/{project}"
         return self.app(environ, start_response)
 
 
@@ -58,6 +64,18 @@ def create_app(test_config=None):
     if test_config:
         app.config.update(test_config)
     app.register_blueprint(simulations)
+
+    @app.before_request
+    def restrict_project_workspace():
+        if "esa.project" not in request.environ:
+            return
+        if request.endpoint == "static":
+            return
+        if request.endpoint == "index" and request.method == "GET" and request.args.get("evaluation_id"):
+            return
+        if request.endpoint in {"raw_series", "simulations.detail", "simulations.data"}:
+            return
+        abort(404)
     # Signed preview includes the complete CSV/JSON, not just the first 100 rows.
     app.config.setdefault("MAX_CONTENT_LENGTH", app.config["MAX_CSV_BYTES"] * 4 + 1024 * 1024)
     if app.config["MAX_CONTENT_LENGTH"] is None:
@@ -126,6 +144,7 @@ def create_app(test_config=None):
     def index():
         if request.method == "GET" and "evaluation_id" in request.args:
             evaluation_id = request.args["evaluation_id"]
+            embedded = request.args.get("embed") == "1" or "esa.project" in request.environ
             try:
                 saved = load_result(evaluation_id)
                 dataset, predictions = chart_dataset(evaluation_id, saved)
@@ -141,7 +160,8 @@ def create_app(test_config=None):
                                    monitor_url=app.config["TELEMETRY_MONITOR_URL"], result=result,
                                    chart=dict(kind="simulation", token=seal("simulation", evaluation_id), start=start, end=end,
                                               channel=initial["channel"] if initial else dataset["channels"][0]),
-                                   active_module=active, page_meta=dict(active_module=active, has_result=True))
+                                    embedded=embedded, active_module=active,
+                                    page_meta=dict(active_module=active, has_result=True))
         values = request.form if request.method == "POST" else request.args
         mission, source = values.get("mission", "Mission1"), values.get("source", "real")
         category, mode = DEFAULT_CATEGORY, values.get("mode", "csv")

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>遥测实验控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/projects.js"></script>
+</head>
+<body>
+<main class="shell">
+  <header class="top"><div><p class="eyebrow">航天器遥测工作台</p><h1>实验控制台</h1></div>
+    <button type="button" id="new-project" class="primary" disabled>新建实验</button></header>
+  <p id="projects-status" class="notice" role="status">正在读取实验…</p>
+  <section id="project-list" class="project-grid" aria-label="实验列表"></section>
+</main>
+<dialog id="project-editor" class="card evaluation-cleanup">
+  <form id="project-form" class="stack">
+    <h2 id="editor-title">新建实验</h2>
+    <label>实验名称 <input id="project-name" type="text" maxlength="80" required></label>
+    <label>检测器 <select id="project-detector"><option value="agent">Detector Agent</option><option value="local">本地验证检测器</option></select></label>
+    <label id="project-algorithm-row">Agent 算法 ID <input id="project-algorithm" type="text" value="smed" maxlength="64" required></label>
+    <p>运行时会保存本轮的算法配置。以后修改只影响新运行。</p>
+    <p id="project-error" class="notice error" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="cancel-editor">取消</button><button type="submit" class="primary">保存</button></div>
+  </form>
+</dialog>
+</body>
+</html>

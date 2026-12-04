@@ -177,6 +177,11 @@ class Experiments:
             CREATE TABLE IF NOT EXISTS agent_callbacks (
                 task_id TEXT NOT NULL, delivery_key TEXT NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY (task_id, delivery_key));
+            CREATE TABLE IF NOT EXISTS trials (id TEXT PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS trial_events (run_id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY (run_id, seq));
+            UPDATE trials SET payload=json_set(payload, '$.phase', 'interrupted', '$.error', '服务重启，运行未完成')
+                WHERE json_extract(payload, '$.phase') IN ('preparing', 'sending', 'finishing');
             UPDATE sessions SET closed = 1 WHERE closed = 0;
             UPDATE reports SET status = 'waiting' WHERE status = 'scoring';
         """)
@@ -186,6 +191,33 @@ class Experiments:
     def close(self):
         self.db.close()
         self.db = None
+
+    def save_trial(self, trial):
+        self.db.execute("INSERT INTO trials VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                        (trial["run_id"], trial["created_s"], json.dumps(trial, ensure_ascii=False, allow_nan=False)))
+
+    def save_trial_events(self, run_id, batch, start=0):
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.executemany("INSERT OR IGNORE INTO trial_events VALUES (?, ?, ?)", (
+                (run_id, seq, json.dumps(event, ensure_ascii=False, allow_nan=False))
+                for seq, event in enumerate(batch, start)))
+
+    def trials(self, limit=1):
+        for row in self.db.execute("SELECT payload FROM trials ORDER BY created DESC LIMIT ?", (limit,)):
+            trial = json.loads(row["payload"])
+            if evaluation_id := trial.get("evaluation_id"):
+                try:
+                    report = self.summary(evaluation_id)
+                except KeyError:
+                    trial.pop("evaluation_url", None)
+                    trial.pop("score", None)
+                else:
+                    if report["status"] == "completed":
+                        trial.update(phase="completed", score=report["metrics"], evaluation_url=report["url"], error=None)
+                    elif report["status"] in {"failed", "incomplete"}:
+                        trial.update(phase="failed", error=report["error"], evaluation_url=None, score=None)
+            yield trial
 
     def register(self, sim, experiment_id, *, use_local_detector=True):
         self.db.execute("INSERT INTO sessions(id, experiment_id, sensor, epoch, rate, settings, backend, use_local_detector) "
@@ -263,7 +295,11 @@ class Experiments:
         result = {key: row[key] for key in ("id", "session_id", "report_id", "sensor", "start_s", "end_s",
                                               "status", "error", "source")}
         result["metrics"] = json.loads(row["metrics"]) if row["metrics"] else None
-        result["prediction_count"] = len(json.loads(row["payload"])["predictions"])
+        payload = json.loads(row["payload"])
+        result["prediction_count"] = len(payload["predictions"])
+        result["detector_version"] = payload.get("detector_version")
+        result["sensors"] = ([self.session(sid)["sensor"] for sid in payload["session_ids"]]
+                             if result["source"] == "agent_trial" else [result["sensor"]])
         result["url"] = f"{self.esa_view_url}/?evaluation_id={row['id']}#curves" if row["status"] == "completed" else None
         return result
 
@@ -280,6 +316,23 @@ class Experiments:
                          "WHERE x.sensor=?))", (sensor, sensor)) if sensor else ("", ())
         rows = self.db.execute(f"SELECT r.*, s.sensor FROM reports r JOIN sessions s ON r.session_id=s.id {where} "
                                "ORDER BY r.submitted DESC, r.rowid DESC LIMIT 50", params)
+        return [self.public(row) for row in rows]
+
+    def page(self, sensor=None, *, limit=50, offset=0, algorithm=None, start=None, end=None):
+        filters, params = [], []
+        if sensor:
+            filters.append("(s.sensor=? OR (r.source='agent_trial' AND EXISTS "
+                           "(SELECT 1 FROM json_each(r.payload, '$.session_ids') j JOIN sessions x ON x.id=j.value "
+                           "WHERE x.sensor=?)))")
+            params.extend([sensor, sensor])
+        for clause, value in [("json_extract(r.payload, '$.detector_version') = ?", algorithm),
+                              ("r.start_s >= ?", start), ("r.start_s < ?", end)]:
+            if value is not None:
+                filters.append(clause)
+                params.append(value)
+        where = "WHERE " + " AND ".join(filters) if filters else ""
+        rows = self.db.execute(f"SELECT r.*, s.sensor FROM reports r JOIN sessions s ON s.id=r.session_id {where} "
+                               "ORDER BY r.submitted DESC, r.rowid DESC LIMIT ? OFFSET ?", [*params, limit, offset])
         return [self.public(row) for row in rows]
 
     async def clear(self, config):

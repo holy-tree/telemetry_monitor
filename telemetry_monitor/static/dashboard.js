@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const project = document.body.dataset.project;
+const scoped = (path) => project && path.startsWith("/api/") ? `/projects/${project}${path}` : path;
 const chart = new TelemetryChart($("chart"), $("point-tooltip"));
 let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
 let reconnectTimer = null;
@@ -9,8 +11,9 @@ const deviceStatuses = new Map();
 let evaluationSignature = null, windowEdited = false;
 let evaluationsEnabled = false, evaluationRefresh = 0;
 let agent = {enabled: false, active: false, episode: null}, agentRefresh = 0;
-const agentPhases = {preparing: "等待 Agent 就绪", sending: "发送遥测中", finishing: "等待 Agent 结果",
-  scoring: "ESA 评分中", completed: "评估完成", failed: "联调失败"};
+const agentPhases = {preparing: "准备检测器", sending: "采样运行中", finishing: "检测收尾",
+  scoring: "ESA 评分中", completed: "评估完成", failed: "运行失败", interrupted: "运行中断"};
+let activeTab, evaluationId, evaluationOffset = 0, evaluationFilters = new URLSearchParams();
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
 const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
 const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
@@ -29,7 +32,7 @@ function say(text, error = false) {
 }
 
 async function request(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {
+  const response = await fetch(scoped(path), body === undefined ? {cache: "no-store"} : {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -47,7 +50,7 @@ async function refreshFiles() {
     const li = document.createElement("li");
     if (name) {
       const a = document.createElement("a");
-      a.href = `/api/recordings/${encodeURIComponent(name)}`;
+      a.href = scoped(`/api/recordings/${encodeURIComponent(name)}`);
       a.textContent = name;
       a.download = name;
       li.append(a);
@@ -143,7 +146,7 @@ function configurePlots(device) {
   warning.className = "fault"; warning.textContent = "故障真值";
   const prediction = document.createElement("span");
   prediction.id = "prediction-legend";
-  prediction.className = "prediction"; prediction.textContent = "Agent 预测"; prediction.hidden = true;
+  prediction.className = "prediction"; prediction.textContent = "检测预测"; prediction.hidden = true;
   legend.append(warning, prediction);
   $("plot-title").textContent = device.title;
 }
@@ -285,7 +288,7 @@ function loadPlayback() {
     let loaded = false;
     try {
       const params = new URLSearchParams({run_id: requestRun, start_s: start, end_s: end});
-      const response = await fetch(devicePath(`/api/history?${params}`), {signal: controller.signal});
+      const response = await fetch(scoped(devicePath(`/api/history?${params}`)), {signal: controller.signal});
       if (!response.ok) throw new Error(`历史数据加载失败 (${response.status})`);
       const page = await response.json();
       if (page.run_id === runId) {
@@ -322,7 +325,7 @@ function draw() {
   $("range-label").textContent = latest ? `${live ? "实时跟随" : "历史回看"} · ${clockTime(left)} – ${clockTime(right)} · 窗口 ${span.toFixed(1)} s · 最新 #${latest.seq}` : "实时跟随";
   const hits = latest?.detected_axes ?? [];
   const agentRun = runId && runId === agent.episode?.session_ids?.[selected];
-  $("detector").textContent = agentRun ? `检测 Agent：${agentPhases[agent.episode.phase]}` : latest ?
+  $("detector").textContent = agentRun ? `${agent.episode.detector?.algorithm ?? "检测器"}：${agentPhases[agent.episode.phase]}` : latest ?
     `示例检测器（最新帧）：${hits.length ? hits.map((key) => channelLabel(device, key)).join("、") + " 异常" : "无异常"}` : "示例检测器：等待数据";
   $("detector").classList.toggle("hit", !agentRun && hits.length > 0);
   const ctx = latest?.context;
@@ -372,24 +375,34 @@ function setAgent(next) {
   const sampleText = episode ? `已发送 ${episode.samples}/${episode.target_samples} 帧` : "";
   const caption = episode ? [episode.sensors.map((sensor) => devices[sensor]?.label ?? sensor).join("、"),
     episode.evaluated_seconds == null ? `计划 ${episode.duration} 秒` : `评估 ${Number(episode.evaluated_seconds.toFixed(2))} 秒`, sampleText,
-    endpoint && `${endpoint.host}:${endpoint.port}`,
-    episode.live_error && "暂时无法获取实时指标，正在重试"].filter(Boolean).join(" · ") : "";
+    episode.live_error && "实时指标连接中断，正在重试"].filter(Boolean).join(" · ") : "";
   const message = episode?.error || caption || "选定设备后开始仿真，到时自动结束并评分。";
   if ($("agent-progress").textContent !== message) $("agent-progress").textContent = message;
   $("agent-progress").classList.toggle("error", Boolean(episode?.error));
+  $("active-algorithm").textContent = episode && next.active ? `本轮算法：${episode.detector?.algorithm ?? "—"}` :
+    `当前算法：${next.detector?.algorithm ?? "—"}`;
+  $("agent-devices-label").textContent = next.detector?.adapter === "agent" ? "参与设备（只选 Agent 已配置的设备）" : "参与设备";
+  $("agent-connection").hidden = !endpoint;
+  if (endpoint) $("agent-endpoint").textContent = `UDP ${endpoint.host}:${endpoint.port}`;
   $("agent-result").hidden = !episode?.evaluation_url;
-  if (episode?.evaluation_url) $("agent-result").href = episode.evaluation_url;
+  if (episode?.evaluation_url) {
+    $("agent-result").href = workspaceLink("evaluator", episode.evaluation_id);
+    $("agent-result").onclick = (event) => { event.preventDefault(); showTab("evaluator", episode.evaluation_id); };
+  }
   else $("agent-result").removeAttribute("href");
   const metric = episode?.metrics;
   const format = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : "—";
   $("agent-metrics").hidden = !metric;
-  if (metric) $("agent-metrics").textContent = `${metric.final ? "最终性能" : "实时性能"}：CPU ${format(metric.cpu_percent)}% · 峰值内存 ${format(metric.peak_rss_mib)} MiB · 吞吐量 ${format(metric.channel_points_per_second)} 通道点/秒 · 单点 P95 ${format(metric.point_processing_ms?.p95, 2)} ms`;
+  if (metric) {
+    $("performance-title").textContent = metric.final ? "最终性能" : "实时性能";
+    $("metric-cpu").textContent = format(metric.cpu_percent);
+    $("metric-memory").textContent = format(metric.peak_rss_mib);
+    $("metric-throughput").textContent = format(metric.channel_points_per_second);
+    $("metric-latency").textContent = format(metric.point_processing_ms?.p95, 2);
+  }
   $("agent-alert").hidden = !episode || !["sending", "finishing", "scoring", "completed"].includes(episode.phase);
-  if (episode) $("agent-alert").textContent = `Agent 告警：${episode.alert_count ?? 0} 条` +
+  if (episode) $("agent-alert").textContent = `检测告警：${episode.prediction_count ?? episode.alert_count ?? 0} 条` +
     (episode.latest_alert ? ` · 最近 ${episode.latest_alert.channel}（${episode.latest_alert.kind === "closed" ? "已关闭" : "打开"}）` : "");
-  const score = episode?.score;
-  $("agent-score").hidden = !score;
-  if (score) $("agent-score").textContent = `整轮评分：F0.5 ${format(score.f0_5, 3)} · 召回率 ${format(score.recall, 3)} · 检出 ${score.detected_count} · 漏报 ${score.missed_count} · 误报 ${score.false_positive_count}`;
   if (episode?.phase === "completed" && (prior?.phase !== "completed" || prior.evaluation_id !== episode.evaluation_id)) {
     refreshEvaluations().catch(() => {});
   }
@@ -433,7 +446,7 @@ $("agent-form").addEventListener("submit", (event) => {
 $("agent-device-list").addEventListener("change", controls);
 $("agent-stop").onclick = () => act(async () => {
   agentRefresh++;
-  setAgent(await request("/api/agent/stop", {}));
+  setAgent(await request(`/api/agent/stop?run_id=${encodeURIComponent(agent.episode.run_id)}`, {}));
 });
 
 $("settings").addEventListener("submit", (e) => {
@@ -566,7 +579,7 @@ function connect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
   stream?.close();
-  const connection = new EventSource(devicePath("/api/stream?history=true"));
+  const connection = new EventSource(scoped(devicePath("/api/stream?history=true")));
   stream = connection;
   const current = (fn) => (event) => { if (stream === connection) fn(event); };
   connection.onopen = current(() => { $("connection").textContent = "已连接"; $("connection").classList.add("online"); });
@@ -599,10 +612,6 @@ function selectDevice(sensor) {
     yBounds: plots.map((plot) => yViews.get(plot)),
   });
   selected = sensor;
-  evaluationSignature = null;
-  $("evaluations").replaceChildren();
-  $("evaluation-status").textContent = "正在读取评估记录…";
-  refreshEvaluations().catch(() => {});
   $("device-picker").value = sensor;
   $("device-control-label").textContent = devices[sensor].label;
   state = null; runId = null; samples = []; live = true; viewEnd = 0; zoomSpan = null;
@@ -632,34 +641,99 @@ async function refreshDeviceOptions() {
   controls();
 }
 
+function workspaceLink(tab, id) {
+  const query = new URLSearchParams({tab});
+  if (id) query.set("evaluation_id", id);
+  return `${location.pathname}?${query}`;
+}
+
+function showTab(tab, id = null, updateUrl = true) {
+  activeTab = tab === "evaluator" ? "evaluator" : "generator";
+  if (id || !updateUrl) evaluationId = id;
+  for (const name of ["generator", "evaluator"]) {
+    $(`${name}-view`).hidden = name !== activeTab;
+    const button = $(`tab-${name}`);
+    if (name === activeTab) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  if (updateUrl) {
+    const target = workspaceLink(activeTab, activeTab === "evaluator" ? evaluationId : null);
+    if (location.pathname + location.search !== target) history.pushState(null, "", target);
+  }
+  if (activeTab === "evaluator") refreshEvaluations().catch((e) => say(e.message, true));
+  else scheduleDraw();
+}
+
+function restoreTab() {
+  const query = new URLSearchParams(location.search);
+  showTab(query.get("tab"), query.get("evaluation_id"), false);
+}
+
+$("tab-generator").onclick = () => showTab("generator");
+$("tab-evaluator").onclick = () => showTab("evaluator");
+$("toggle-sidebar").onclick = () => {
+  const collapsed = $("project-shell").classList.toggle("collapsed");
+  $("toggle-sidebar").textContent = collapsed ? "展开侧栏" : "收起侧栏";
+  $("toggle-sidebar").setAttribute("aria-expanded", String(!collapsed));
+};
+window.addEventListener("popstate", restoreTab);
+
+function showEvaluation(entry) {
+  const frame = $("evaluation-detail");
+  frame.hidden = !entry?.url;
+  if (!entry?.url) {
+    frame.removeAttribute("src");
+    return;
+  }
+  const url = new URL(entry.url, location.href);
+  url.searchParams.set("embed", "1");
+  if (frame.src !== url.href) frame.src = url.href;
+}
+
+const pageSize = 20;
 async function refreshEvaluations() {
-  const sensor = selected;
+  if (activeTab !== "evaluator") return;
   const serial = ++evaluationRefresh;
-  const result = await request(devicePath("/api/evaluations", sensor));
-  if (sensor !== selected || serial !== evaluationRefresh) return;
+  const params = new URLSearchParams(evaluationFilters);
+  params.set("limit", pageSize); params.set("offset", evaluationOffset);
+  const result = await request(`/api/evaluations?${params}`);
+  if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
   evaluationsEnabled = result.enabled;
   $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
   const seconds = result.report_seconds;
   $("evaluation-window-form").hidden = seconds == null;
   if (seconds != null && !windowEdited) $("evaluation-window").value = seconds;
-  const latest = result.records.find((entry) => entry.session_id === runId);
   const status = {waiting: "等待数据", scoring: "评分中", completed: "已评分", incomplete: "数据不完整", failed: "评分失败"};
-  $("evaluation-status").textContent = !result.enabled ? "自动评估未启用" :
-    `${result.local_detector ? `本地验证检测器 · ${seconds} 秒窗口` : "外部检测器 · 窗口由检测报告决定"} · ${latest ? `最近报告覆盖到 ${clockTime(latest.end_s)} · ${status[latest.status]}` : "等待报告"}`;
-  const signature = JSON.stringify(result.records);
+  $("evaluation-status").textContent = !result.enabled ? "自动评估未启用" : result.records.length ?
+    `第 ${Math.floor(evaluationOffset / pageSize) + 1} 页 · 点击一条记录查看 ESA 详情` : "暂无符合条件的评估记录";
+  $("evaluation-prev").disabled = evaluationOffset < pageSize;
+  $("evaluation-next").disabled = !result.has_more;
+  let current = result.records.find((entry) => entry.id === evaluationId);
+  if (!current && evaluationId) {
+    current = await request(`/api/evaluations/${encodeURIComponent(evaluationId)}`).catch(() => null);
+    if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
+  }
+  current ??= result.records.find((entry) => entry.url);
+  evaluationId = current?.id ?? null;
+  showEvaluation(current);
+  const signature = JSON.stringify([evaluationId, result.records]);
   if (signature === evaluationSignature) return;
   evaluationSignature = signature;
   $("evaluations").replaceChildren(...result.records.map((entry) => {
     const row = document.createElement("tr"), metrics = entry.metrics;
     const summary = metrics ? `检出 ${metrics.detected_count} / 漏报 ${metrics.missed_count} / 误报 ${metrics.false_positive_count} · F0.5 ${metrics.f0_5 == null ? "不适用" : metrics.f0_5.toFixed(3)}` :
       `${status[entry.status]}${entry.error ? `：${entry.error}` : ""}`;
-    for (const text of [`${new Date(entry.start_s * 1000).toLocaleString("zh-CN")} – ${clockTime(entry.end_s)}`, entry.prediction_count, summary]) {
+    row.classList.toggle("selected-result", entry.id === evaluationId);
+    for (const text of [`${new Date(entry.start_s * 1000).toLocaleString("zh-CN")} · ${(entry.end_s - entry.start_s).toFixed(1)} 秒`,
+        (entry.sensors ?? [entry.sensor]).map((name) => devices[name]?.label ?? name).join("、"),
+        entry.detector_version ?? "未知", summary]) {
       row.insertCell().textContent = text;
     }
     const cell = row.insertCell();
     if (entry.url) {
       const link = document.createElement("a");
-      link.href = entry.url; link.target = "_blank"; link.rel = "noopener"; link.textContent = "查看详情";
+      link.href = workspaceLink("evaluator", entry.id); link.textContent = "查看详情";
+      link.onclick = (event) => { event.preventDefault(); showTab("evaluator", entry.id); };
       cell.append(link);
     } else if (["failed", "incomplete"].includes(entry.status)) {
       const button = document.createElement("button");
@@ -673,6 +747,28 @@ async function refreshEvaluations() {
     return row;
   }));
 }
+
+$("evaluation-filter").onsubmit = (event) => {
+  event.preventDefault();
+  const sensor = $("evaluation-sensor").value, algorithm = $("evaluation-algorithm").value.trim();
+  const start = Date.parse($("evaluation-from").value) / 1000, end = Date.parse($("evaluation-to").value) / 1000;
+  if (Number.isFinite(start) && Number.isFinite(end) && end <= start) { say("结束时间应晚于开始时间。", true); return; }
+  say("");
+  evaluationFilters = new URLSearchParams();
+  if (sensor) evaluationFilters.set("sensor", sensor);
+  if (algorithm) evaluationFilters.set("algorithm", algorithm);
+  if (Number.isFinite(start)) evaluationFilters.set("start", start);
+  if (Number.isFinite(end)) evaluationFilters.set("end", end);
+  evaluationOffset = 0; evaluationId = null;
+  history.replaceState(null, "", workspaceLink("evaluator"));
+  refreshEvaluations().catch((e) => say(e.message, true));
+};
+for (const [id, step] of [["evaluation-prev", -1], ["evaluation-next", 1]]) $(id).onclick = () => {
+  evaluationOffset = Math.max(0, evaluationOffset + step * pageSize);
+  evaluationId = null;
+  history.replaceState(null, "", workspaceLink("evaluator"));
+  refreshEvaluations().catch((e) => say(e.message, true));
+};
 
 $("evaluation-window").addEventListener("input", () => { windowEdited = true; });
 $("evaluation-window-form").addEventListener("submit", (e) => {
@@ -739,6 +835,7 @@ request("/api/devices").then((catalogue) => {
   const entries = Object.entries(devices);
   if (!entries.length) throw new Error("没有可用的设备。");
   for (const [sensor, device] of entries) {
+    $("evaluation-sensor").append(new Option(device.label, sensor));
     const label = document.createElement("label"), input = document.createElement("input");
     input.type = "checkbox"; input.value = sensor; input.checked = sensor === "gyroscope";
     label.append(input, ` ${device.label}`);
@@ -747,6 +844,7 @@ request("/api/devices").then((catalogue) => {
   options($("device-picker"), entries.map(([name, device]) => [name, device.label]));
   for (const option of $("device-picker").options) deviceOptions.set(option.value, option);
   selectDevice(deviceOptions.has(selected) ? selected : entries[0][0]);
+  restoreTab();
   refreshDeviceOptions().catch(() => {});
   refreshAgent().catch(() => {});
   setInterval(() => refreshAgent().catch(() => {}), 1000);
@@ -756,3 +854,9 @@ request("/api/devices").then((catalogue) => {
   $("device-picker").options[0].textContent = "设备加载失败";
   say(e.message, true);
 });
+
+if (project) fetch(`/api/projects/${project}`, {cache: "no-store"}).then((response) => {
+  if (!response.ok) throw new Error("无法加载实验信息");
+  return response.json();
+}).then(({name}) => { $("project-title").textContent = name; document.title = `${name} · 遥测实验`; })
+  .catch((error) => say(error.message, true));

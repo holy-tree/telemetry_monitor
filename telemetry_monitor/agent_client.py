@@ -22,9 +22,9 @@ STATE = f"/api/state?sensor={SENSOR}"
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
 
-def task_payload(stream_id, udp_port, rates=None, callback_url=None):
+def task_payload(stream_id, udp_port, rates=None, callback_url=None, algorithm="smed"):
     rates = rates or {SENSOR: RATE}
-    return dict(experiment_id=f"telemetry-{stream_id}", idempotency_key=stream_id, algorithm_id="smed",
+    return dict(experiment_id=f"telemetry-{stream_id}", idempotency_key=stream_id, algorithm_id=algorithm,
                 inputs=[dict(device_id=sensor, sensor=sensor, sample_rate_hz=rate,
                              channels={ch["id"]: {"unit": ch["unit"]} for ch in device_channels(sensor)})
                         for sensor, rate in rates.items()],

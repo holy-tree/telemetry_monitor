@@ -9,37 +9,46 @@
   <script defer src="/static/dashboard.js"></script>
 </head>
 <body>
-<main class="shell">
-  <header class="top">
-    <div><p class="eyebrow">模拟遥测工作台</p><h1>航天器实时监测</h1></div>
-    <div class="actions run-actions" aria-label="仿真运行控制">
-      <span id="connection" class="badge" role="status">连接中</span>
-      <button id="start-all" class="primary" type="button" disabled>全部开始新运行</button>
-      <button id="pause-all" type="button" disabled>全部暂停</button>
-      <button id="stop-all" class="danger" type="button" disabled>全部停止</button>
-    </div>
-  </header>
-
+<div class="project-shell" id="project-shell">
+  <aside class="project-sidebar" aria-label="实验导航">
+    <a href="/" class="project-back" title="返回实验列表" aria-label="返回实验列表">← <span>实验列表</span></a>
+    <nav aria-label="实验页面">
+      <button id="tab-generator" type="button" aria-current="page" title="生成器"><b aria-hidden="true">生</b><span>生成器</span></button>
+      <button id="tab-evaluator" type="button" title="评估器"><b aria-hidden="true">评</b><span>评估器</span></button>
+    </nav>
+  </aside>
+  <main class="shell project-main">
+  <header class="top workspace-top"><div><p class="eyebrow">模拟遥测工作台</p><h1 id="project-title">实验工作台</h1></div>
+    <button id="toggle-sidebar" class="subtle" type="button" aria-expanded="true">收起侧栏</button></header>
   <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  <div id="generator-view">
   <section id="agent-panel" class="card agent-card" aria-labelledby="agent-title" hidden>
     <div class="card-head">
-      <h2 id="agent-title">Agent 仿真任务</h2>
+      <div><h2 id="agent-title">仿真任务</h2><p id="active-algorithm" class="plot-hint"></p></div>
       <span id="agent-phase" class="badge">就绪</span>
     </div>
     <form id="agent-form" class="stack">
-      <fieldset id="agent-devices"><legend>参与设备（只选 Agent 已配置的设备）</legend><div id="agent-device-list" class="actions"></div></fieldset>
+      <fieldset id="agent-devices"><legend id="agent-devices-label">参与设备</legend><div id="agent-device-list" class="actions"></div></fieldset>
       <div class="actions agent-actions">
         <label for="agent-duration">仿真时长（秒）</label>
         <input id="agent-duration" type="number" min="1" max="3600" step="1" value="1800" required>
         <button id="agent-start" type="submit" class="primary" disabled>开始仿真</button>
         <button id="agent-stop" type="button" disabled>结束并评估</button>
-        <a id="agent-result" target="_blank" rel="noopener" hidden>查看 ESA 结果</a>
+        <a id="agent-result" hidden>查看本轮结果</a>
       </div>
     </form>
     <p id="agent-progress" class="plot-hint" role="status">到时自动结束并评分。</p>
-    <p id="agent-metrics" class="plot-hint" hidden></p>
+    <section id="agent-metrics" class="performance" aria-labelledby="performance-title" hidden>
+      <h3 id="performance-title">实时性能</h3>
+      <div class="performance-grid">
+        <div class="performance-card"><span>CPU 占用</span><strong id="metric-cpu">—</strong><small>%</small></div>
+        <div class="performance-card"><span>峰值内存</span><strong id="metric-memory">—</strong><small>MiB</small></div>
+        <div class="performance-card"><span>吞吐量</span><strong id="metric-throughput">—</strong><small>通道点/秒</small></div>
+        <div class="performance-card"><span>单点 P95 延迟</span><strong id="metric-latency">—</strong><small>ms</small></div>
+      </div>
+    </section>
     <p id="agent-alert" class="plot-hint" hidden></p>
-    <p id="agent-score" class="plot-hint" hidden></p>
+    <details id="agent-connection" class="connection-details" hidden><summary>连接详情</summary><p id="agent-endpoint"></p></details>
   </section>
   <label class="device-picker" for="device-picker">选择设备
     <select id="device-picker" disabled><option value="">正在加载设备…</option></select>
@@ -67,12 +76,6 @@
     <div class="foot"><span id="range-label">实时跟随</span><span id="detector">示例检测器：等待数据</span></div>
     <p id="device-status" class="plot-hint" hidden></p>
     <p id="plot-hint" class="plot-hint">按住拖动平移 · 滚轮缩放 · 悬停查看采样点</p>
-    <div class="actions device-actions" aria-label="当前设备控制">
-      <strong id="device-control-label">当前设备</strong>
-      <button id="start" class="primary" type="submit" form="settings" disabled>开始</button>
-      <button id="pause" type="button" disabled>暂停</button>
-      <button id="stop" type="button" disabled>停止</button>
-    </div>
   </section>
 
   <div class="panels">
@@ -122,9 +125,19 @@
       </div>
     </section>
   </div>
+  </div>
+  <details class="card local-test"><summary>本地运行测试 <span id="connection" class="badge" role="status">连接中</span></summary>
+    <div class="actions device-actions" aria-label="当前设备控制"><strong id="device-control-label">当前设备</strong>
+      <button id="start" type="submit" form="settings" disabled>开始</button><button id="pause" type="button" disabled>暂停</button><button id="stop" type="button" disabled>停止</button></div>
+    <div class="actions device-actions" aria-label="全部设备控制">
+      <button id="start-all" type="button" disabled>全部开始新运行</button><button id="pause-all" type="button" disabled>全部暂停</button><button id="stop-all" class="danger" type="button" disabled>全部停止</button>
+    </div>
+  </details>
+  </div>
+  <div id="evaluator-view" hidden>
   <section class="card evaluation-card" aria-labelledby="evaluation-title">
     <div class="card-head">
-      <h2 id="evaluation-title">当前设备 · 评估记录</h2>
+      <h2 id="evaluation-title">本实验 · 评估记录</h2>
       <button id="open-evaluation-cleanup" class="danger" type="button" disabled>清理记录</button>
     </div>
     <p id="evaluation-status" class="plot-hint" role="status">等待评估状态…</p>
@@ -135,17 +148,26 @@
       <button id="apply-evaluation-window" type="submit">应用</button>
       <span class="plot-hint">对所有设备生效，从尚未生成报告的数据开始。</span>
     </form>
+    <form id="evaluation-filter" class="actions evaluation-window">
+      <label>设备 <select id="evaluation-sensor"><option value="">全部设备</option></select></label>
+      <label>算法版本 <input id="evaluation-algorithm" type="text" placeholder="例如 smed/1"></label>
+      <label>从 <input id="evaluation-from" type="datetime-local"></label>
+      <label>到 <input id="evaluation-to" type="datetime-local"></label><button type="submit">筛选</button>
+    </form>
     <div class="evaluation-table"><table>
-      <thead><tr><th>报告窗口（本地时间）</th><th>告警</th><th>状态 / 评分</th><th>操作</th></tr></thead>
+      <thead><tr><th>报告窗口（本地时间）</th><th>设备</th><th>算法版本</th><th>状态 / 评分</th><th>操作</th></tr></thead>
       <tbody id="evaluations"></tbody>
     </table></div>
+    <div class="actions evaluation-window"><button id="evaluation-prev" type="button" disabled>上一页</button><button id="evaluation-next" type="button" disabled>下一页</button></div>
   </section>
+  <iframe id="evaluation-detail" class="evaluation-detail" title="本实验 ESA 评分与曲线" hidden></iframe>
   </div>
 </main>
+</div>
 <dialog id="evaluation-cleanup" class="card evaluation-cleanup" aria-labelledby="evaluation-cleanup-title">
   <form id="evaluation-cleanup-form" class="stack">
     <h2 id="evaluation-cleanup-title">清理评估记录</h2>
-    <p>适用于所有设备。评估记录及对应的 ESA 结果会被删除。</p>
+    <p>将删除本实验内选定范围的评估记录及 ESA 结果；原始遥测和录制文件会保留。</p>
     <label>清理范围 <select id="evaluation-cleanup-scope"><option value="range">按时间清理</option><option value="all">清理全部记录</option></select></label>
     <fieldset id="evaluation-cleanup-range">
       <legend>报告开始时间（本地时间）</legend>

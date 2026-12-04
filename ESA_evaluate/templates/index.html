@@ -15,8 +15,8 @@
   {% if not simulation %}<script defer src="{{ url_for('static', filename='app.js') }}"></script>{% endif %}
   <script defer src="{{ url_for('static', filename='channel_table.js') }}"></script>
 </head>
-<body class="workspace-layout">
-<header><div class="container brand"><span class="brand-mark">ESA</span><div><strong>异常检测评测台</strong><small>ANOMALY EVALUATION · LOCAL PROTOTYPE</small></div>{% if simulation %}<a class="brand-link" href="{{ monitor_url }}">返回遥测监测</a>{% else %}<a class="brand-link" href="#leaderboard" data-module-link="leaderboard">排行榜</a>{% endif %}<span class="badge">EVENT-WISE F<sub>0.5</sub></span></div></header>
+<body class="workspace-layout{% if embedded %} workspace-embedded{% endif %}">
+{% if not embedded %}<header><div class="container brand"><span class="brand-mark">ESA</span><div><strong>异常检测评测台</strong><small>ANOMALY EVALUATION · LOCAL PROTOTYPE</small></div>{% if simulation %}<a class="brand-link" href="{{ monitor_url }}">返回遥测监测</a>{% else %}<a class="brand-link" href="#leaderboard" data-module-link="leaderboard">排行榜</a>{% endif %}<span class="badge">EVENT-WISE F<sub>0.5</sub></span></div></header>{% endif %}
 <main class="container workspace-main">
   <section class="intro"><div>{% if simulation %}<p class="eyebrow">TELEMETRY MONITOR · SIMULATION</p><h1>仿真评估 · {{ simulation.sensor }}</h1><p>{{ simulation.manifest.simulator }} · 报告 {{ simulation.manifest.episode_id }} · {{ simulation.sample_count }} 帧</p>{% else %}<p class="eyebrow">ESA ANOMALY DATASET</p><h1>从预测区间，到事件发现能力。</h1><p>逐通道独立评分，总体取通道宏平均。支持手动输入与 CSV／JSON 批量评测。</p>{% endif %}</div>{% if not simulation %}<div class="intro-stat"><b>03</b><span>MISSIONS · ONE METRIC</span></div>{% endif %}</section>
   <div id="workspace" class="workspace-shell">
@@ -142,7 +142,7 @@
   <div id="module-curves" class="module-panel" data-module="curves" role="tabpanel" aria-labelledby="module-tab-curves" {{ 'hidden' if active_module != 'curves' }}>
   <section class="panel" aria-label="仿真记录选择">
     <div class="chart-toolbar">
-      <label>仿真评估记录<select id="simulation-picker" data-url="{{ url_for('simulations.catalogue') }}" data-selected="{{ simulation.id if simulation else '' }}" data-sensor="{{ simulation.sensor if simulation else '' }}" disabled><option>正在加载…</option></select></label>
+      {% if not embedded %}<label>仿真评估记录<select id="simulation-picker" data-url="{{ url_for('simulations.catalogue') }}" data-selected="{{ simulation.id if simulation else '' }}" data-sensor="{{ simulation.sensor if simulation else '' }}" disabled><option>正在加载…</option></select></label>{% endif %}
       {% if simulation %}<button type="button" class="secondary" data-module-link="results">查看指标</button>{% endif %}
     </div>
     {% if simulation %}<p class="muted">{{ display_time(simulation.window[0], true) }} → {{ display_time(simulation.window[1], true) }}（本地时间） · 检出 {{ result.metrics.detected_count }} / {{ result.metrics.event_count }} · 漏报 {{ result.metrics.missed_count }} · 误报 {{ result.metrics.false_positive_count }} · F0.5 {{ result.metrics.f0_5|score }}</p>{% endif %}
