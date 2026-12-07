@@ -1,4 +1,4 @@
-/* Table-only sorting/filtering: never changes score scope, stored result or exports. */
+/* Filter and summarize the scored rows locally; the stored result stays intact. */
 (() => {
   function init() {
   const table = document.getElementById('channel-scores');
@@ -6,9 +6,30 @@
   table.dataset.initialized = 'true';
   const $ = id => document.getElementById(id);
   const groups = [...table.querySelectorAll(':scope > tbody.channel-group')].map(body => ({body,
-    channel: body.dataset.channel, original: Number(body.dataset.originalIndex), metrics: JSON.parse(body.dataset.metrics)}));
+    channel: body.dataset.channel, original: Number(body.dataset.originalIndex), metrics: JSON.parse(body.dataset.metrics),
+    eventIds: [...body.querySelectorAll('[data-event-id]')].map(event => event.dataset.eventId)}));
   const headings = [...table.querySelectorAll(':scope > thead th[data-key]')];
   const columns = new Map(headings.map(th => [th.dataset.key, th]));
+  const picker = $('result-channel-picker');
+  const sensors = [...picker.querySelectorAll('fieldset')].map(fieldset => ({
+    box: fieldset.querySelector('[data-result-sensor]'),
+    channels: [...fieldset.querySelectorAll('[data-result-channel]')],
+  }));
+  const channelBoxes = sensors.flatMap(sensor => sensor.channels);
+  const aggregation = $('result-aggregation');
+  const fullAggregationText = aggregation.textContent;
+  const fullAggregation = JSON.parse(fullAggregationText);
+  const rates = Object.keys(fullAggregation.valid_channel_counts);
+  const metricNodes = [...document.querySelectorAll('[data-scope-metric]')].map(node => ({
+    node, key: node.dataset.scopeMetric, fullText: node.textContent,
+  }));
+  const totals = [...new Set(metricNodes.map(metric => metric.key))]
+    .filter(key => !rates.includes(key) && key !== 'unique_event_count');
+  const denominators = [...document.querySelectorAll('[data-scope-denominator]')];
+  const definedCounts = [...document.querySelectorAll('[data-scope-defined]')];
+  const fullWarnings = [...document.querySelectorAll('[data-full-scope]')];
+  const scopeLabels = [...document.querySelectorAll('[data-scope-label]')];
+  const predictionRows = [...document.querySelectorAll('[data-result-prediction]')];
   const filters = new Map();
   let sortKey = null, direction = 'none', editingKey = null;
   function value(row, key) { return key === 'channel' ? row.channel : row.metrics[key]; }
@@ -26,7 +47,57 @@
     }
     return true;
   }
+  function formatMetric(node, key, value) {
+    if (!defined(value)) return '不适用';
+    if (node.hasAttribute('data-scope-percent')) return `${(value * 100).toFixed(2)}%`;
+    if (rates.includes(key)) return value.toFixed(6);
+    return key.endsWith('_seconds') ? String(Number(value.toFixed(9))) : String(value);
+  }
+  function renderScope(rows) {
+    const channels = new Set(rows.map(row => row.channel));
+    const full = rows.length === groups.length;
+    const metrics = {}, counts = {}, excluded = {};
+    for (const key of rates) {
+      const applicable = rows.filter(row => defined(row.metrics[key]));
+      counts[key] = applicable.length;
+      excluded[key] = rows.filter(row => !defined(row.metrics[key])).map(row => row.channel);
+      metrics[key] = applicable.length ? applicable.reduce((sum, row) => sum + row.metrics[key], 0) / applicable.length : null;
+    }
+    for (const key of totals) metrics[key] = rows.reduce((sum, row) => sum + row.metrics[key], 0);
+    metrics.unique_event_count = new Set(rows.flatMap(row => row.eventIds)).size;
+    for (const {node, key, fullText} of metricNodes) {
+      node.textContent = full ? fullText : formatMetric(node, key, metrics[key]);
+    }
+    for (const node of denominators) node.textContent = `${counts[node.dataset.scopeDenominator]} / ${rows.length} 个通道参与`;
+    for (const node of definedCounts) node.textContent = counts[node.dataset.scopeDefined];
+    for (const node of scopeLabels) node.textContent = full ? '全通道' : `${rows.length} 个通道`;
+    $('result-scope-status').textContent = full
+      ? `汇总范围：全部 ${rows.length} 个通道` : `汇总范围：${rows.length} / ${groups.length} 个通道`;
+    const warning = $('result-scope-warning');
+    warning.textContent = !rows.length ? '没有符合条件的通道，请调整勾选或筛选条件。'
+      : !counts.f0_5 ? '当前范围内没有 F0.5 可用的通道。'
+      : `${excluded.f0_5.length} 个通道的 F0.5 不适用，未参与 F0.5 宏平均。`;
+    warning.hidden = full || (rows.length > 0 && !excluded.f0_5.length);
+    for (const node of fullWarnings) node.hidden = !full;
+    aggregation.textContent = full ? fullAggregationText : JSON.stringify({
+      ...fullAggregation, total_channels: rows.length, valid_channel_counts: counts, excluded_channels: excluded,
+    }, null, 2);
+    let predictionCount = 0;
+    for (const row of predictionRows) {
+      row.hidden = !channels.has(row.dataset.resultPrediction);
+      if (!row.hidden) ++predictionCount;
+    }
+    $('result-prediction-count').textContent = predictionCount;
+    $('result-predictions-empty').hidden = predictionCount > 0;
+  }
   function render() {
+    const checked = new Set(channelBoxes.filter(box => box.checked).map(box => box.value));
+    for (const {box, channels} of sensors) {
+      const count = channels.filter(channel => channel.checked).length;
+      box.checked = count === channels.length;
+      box.indeterminate = count > 0 && count < channels.length;
+    }
+    $('result-channel-count').textContent = checked.size;
     const sorted = [...groups];
     if (sortKey && direction !== 'none') sorted.sort((a,b) => {
       const av=value(a,sortKey), bv=value(b,sortKey);
@@ -40,11 +111,12 @@
       return (direction === 'descending' ? -comparison : comparison) || a.original-b.original;
     });
     else sorted.sort((a,b) => a.original-b.original);
-    let visible=0;
     for (const row of sorted) {
-      row.body.hidden=!matches(row); if (!row.body.hidden) ++visible;
+      row.body.hidden = !checked.has(row.channel) || !matches(row);
       table.insertBefore(row.body,$('channel-table-empty'));
     }
+    const visible = groups.filter(row => !row.body.hidden);
+    renderScope(visible);
     for (const th of headings) {
       const state=th.dataset.key === sortKey ? direction : 'none';
       th.setAttribute('aria-sort',state);
@@ -54,8 +126,8 @@
       th.querySelector('.channel-filter-button').classList.toggle('is-filtered',filters.has(th.dataset.key));
     }
     const label=sortKey ? `${columns.get(sortKey).dataset.label}${direction === 'ascending' ? '升序' : '降序'}` : '默认顺序';
-    $('channel-table-status').textContent=`显示 ${visible} / ${groups.length} 个通道 · ${label}`;
-    $('channel-table-empty').hidden=visible !== 0;
+    $('channel-table-status').textContent=`显示 ${visible.length} / ${groups.length} 个通道 · ${label}`;
+    $('channel-table-empty').hidden=visible.length !== 0;
     table.dataset.sortKey=sortKey || ''; table.dataset.sortDirection=direction;
   }
   function closeFilter() {
@@ -134,8 +206,19 @@
     if (event.key === 'Escape') closeFilter();
     if (event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); $('channel-filter-apply').click(); }
   });
+  picker.addEventListener('change', event => {
+    const sensor = sensors.find(group => group.box === event.target);
+    if (sensor) sensor.channels.forEach(box => { box.checked = sensor.box.checked; });
+    render();
+  });
+  function checkAll(checked) {
+    channelBoxes.forEach(box => { box.checked = checked; });
+    render();
+  }
+  $('result-channels-all').addEventListener('click', () => checkAll(true));
+  $('result-channels-none').addEventListener('click', () => checkAll(false));
   $('channel-table-reset').addEventListener('click',()=>{
-    filters.clear(); sortKey=null; direction='none'; $('channel-search').value=''; closeFilter(); render();
+    filters.clear(); sortKey=null; direction='none'; $('channel-search').value=''; closeFilter(); checkAll(true);
   });
   render();
   }

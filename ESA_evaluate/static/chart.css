@@ -54,6 +54,7 @@ details.chart-channel-picker{position:relative;margin:0;min-width:190px}
 .chart-grid text{fill:#536a83;font-size:11px;stroke:none}
 .raw-curve,.event-curve{fill:none;stroke-width:2.2;vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round;stroke-opacity:1}
 .event-curve{stroke-width:3}
+.anomaly-endpoint{fill:#dc3545;stroke:#fff;stroke-width:1.5;pointer-events:none}
 .series-layer{transition:opacity .12s}
 .series-layer.is-highlighted .raw-curve,.series-layer.is-highlighted .event-curve{stroke-width:4;filter:drop-shadow(0 2px 2px #0f294449)}
 .quantile-envelope{opacity:.11;stroke:none}

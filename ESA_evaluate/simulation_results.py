@@ -23,8 +23,8 @@ AXIS_LABELS = {"gyroscope": "角速度", "accelerometer": "加速度", "magnetom
 BATTERY_LABELS = {"soc": "荷电状态 SOC", "current": "电流", "power": "功率", "voltage": "电压"}
 
 
-def simulation_channel_groups(channels):
-    """Display groups for archived channel IDs, including archives without device metadata."""
+def sensor_channel_groups(channels):
+    """Group channel IDs with a recognized sensor prefix; retain unclassified channels."""
     groups = {}
     for item in channels:
         channel = item["id"]

@@ -17,7 +17,7 @@ from werkzeug.utils import secure_filename
 from datasets import BASE, CATEGORIES, DEFAULT_CATEGORY, MISSIONS, DataError, iso, load_config, load_dataset, read_csv, timestamp
 from evaluator import PROTOCOL, evaluate
 from evaluation_api import evaluate_request, unix_timestamp
-from simulation_results import SENSOR_LABELS, SimulationTelemetry, chart_dataset, load_result, simulation_channel_groups, simulations
+from simulation_results import SENSOR_LABELS, SimulationTelemetry, chart_dataset, load_result, sensor_channel_groups, simulations
 from chart_data import build_view, navigation_range
 from telemetry import TelemetryStore
 from validation import parse_csv, parse_json, validate_records
@@ -161,7 +161,7 @@ def create_app(test_config=None):
                                    chart=dict(kind="simulation", token=seal("simulation", evaluation_id), start=start, end=end,
                                               channel=initial["channel"] if initial else dataset["channels"][0]),
                                     embedded=embedded, active_module=active, sensor_labels=SENSOR_LABELS,
-                                    channel_groups=simulation_channel_groups(saved["request"]["channels"]),
+                                     channel_groups=sensor_channel_groups(saved["request"]["channels"]),
                                     page_meta=dict(active_module=active, has_result=True))
         values = request.form if request.method == "POST" else request.args
         mission, source = values.get("mission", "Mission1"), values.get("source", "real")
@@ -246,7 +246,9 @@ def create_app(test_config=None):
                     except (LeaderboardError, OSError) as exc:
                         view["leaderboard_error"] = f"本次分数已计算，但排行榜保存失败：{exc}"
                     result["submission"] = submission
-                    view.update(result=result, result_token=seal("result", result))
+                    view.update(result=result, result_token=seal("result", result),
+                                result_channel_groups=sensor_channel_groups(
+                                    [dict(id=channel, unit="") for channel in dataset["channels"]]))
         except IdentityError as exc:
             view["identity_error"] = str(exc)
         except (DataError, OSError) as exc:

@@ -1,5 +1,17 @@
 .settings-grid.evaluation-settings{grid-template-columns:1fr 1fr}
 .submit-row.compact-submit{justify-content:flex-end}
+.result-channel-picker{margin:10px 0;padding:10px 13px;border:1px solid var(--line);border-radius:8px;background:#f8fafd}
+.result-channel-picker>summary{font-weight:600}
+.result-channel-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:7px 0}
+.result-channel-toolbar small{color:var(--muted);margin-right:auto}
+.result-channel-toolbar button{padding:5px 10px}
+.result-sensor-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:10px;max-height:240px;overflow:auto}
+.result-sensor-group{min-width:0;margin:0;padding:4px 9px 8px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.result-sensor-group legend{padding:0 4px}
+.result-sensor-group label{display:flex;align-items:baseline;gap:5px;cursor:pointer}
+.result-sensor-group>label{font-weight:400;padding:2px 0;overflow-wrap:anywhere}
+.result-sensor-group input{flex:none;margin:0;align-self:center}
+.result-sensor-group small{color:var(--muted)}
 .channel-results-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}
 .channel-results-controls>input{flex:0 1 240px;width:240px!important}
 .channel-results-controls output{color:var(--muted);font-size:12px;margin-left:auto}

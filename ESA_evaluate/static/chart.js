@@ -170,6 +170,36 @@
       return i === 0 ? `M${x},${y}` : c.kind === 'categorical' ? `H${x}V${y}` : `L${x},${y}`;
     }).join(' ');
   }
+  function drawAnomalyEndpoints(group, channel, lane, segments) {
+    const endpoints = new Set();
+    for (const event of channel.events) {
+      if (event.category !== 'Anomaly') continue;
+      // Use label endpoints, since displayed intervals are clipped at gaps and viewport edges.
+      for (const {start_time, end_time} of event.label_intervals || event.intervals) {
+        for (const stamp of [start_time, end_time]) {
+          const subMs = stamp.match(/\.\d{3}(\d+)Z$/)?.[1];
+          const time = Date.parse(stamp) + (subMs ? Number(`0.${subMs}`) : 0);
+          if (time >= view[0] && time <= view[1]) endpoints.add(time);
+        }
+      }
+    }
+    let index = 0;
+    for (const time of [...endpoints].sort((a,b) => a-b)) {
+      while (index < segments.length && timeOf(segments[index].at(-1)) < time) ++index;
+      const segment = segments[index];
+      if (!segment) break;
+      if (time < timeOf(segment[0])) continue;
+      const [before, after] = crop(segment, time, time);
+      const start = timeOf(before);
+      let value = before[1];
+      if (after && time > start) {
+        const end = timeOf(after);
+        if (time === end) value = after[1];
+        else if (channel.kind !== 'categorical') value += (after[1] - value) * (time - start) / (end - start);
+      }
+      group.append(node('circle',{class:'anomaly-endpoint',cx:plot.x(time),cy:lane.y(transform(channel,value,lane)),r:4}));
+    }
+  }
   function bandRect(parent, start, end, top, height, attributes = {}) {
     if (end < view[0] || start > view[1]) return;
     const a=Math.max(view[0],start), b=Math.min(view[1],end);
@@ -357,18 +387,24 @@
           if($('chart-extrema').checked)envelope('min','max','extrema-envelope');
           envelope('p05','p95','quantile-envelope');
         }
-        for(const segment of plotted(c)) group.append(node('path',{d:pathFor(c,segment,lane),fill:'none',stroke:c.color,class:'raw-curve',style:`stroke:${c.color}`}));
-        if(data.channels.length===1 && $('chart-event-colors').checked) c.events.forEach((e,eIndex)=>{
-          const eventClip=node('clipPath',{id:`event-${laneIndex}-${eIndex}`});
-          e.intervals.forEach(i=>{const a=Date.parse(i.start_time),b=Date.parse(i.end_time);eventClip.append(node('rect',{x:plot.x(a)-(a===b?1:0),y:lane.top,width:Math.max(2,plot.x(b)-plot.x(a)),height:lane.height}));});defs.append(eventClip);
-          const overlay=node('g',{'clip-path':`url(#event-${laneIndex}-${eIndex})`,class:'event-overlay','data-event-id':e.id});
-          for(const segment of plotted(c)) for(const interval of e.intervals) {
-            const a=Date.parse(interval.start_time),b=Date.parse(interval.end_time);
-            if(timeOf(segment.at(-1))<a || timeOf(segment[0])>b)continue;
-            overlay.append(node('path',{d:pathFor(c,segment,lane,a,b),fill:'none',stroke:e.color,class:'event-curve',style:`stroke:${e.color}`}));
-          }
-          registerEventNode(e.key,overlay);group.append(overlay);
-        });
+        const segments = plotted(c);
+        for(const segment of segments) group.append(node('path',{d:pathFor(c,segment,lane),fill:'none',stroke:c.color,class:'raw-curve',style:`stroke:${c.color}`}));
+        if(data.channels.length===1 && $('chart-event-colors').checked) {
+          const overlays = node('g');
+          c.events.forEach((e,eIndex)=>{
+            const eventClip=node('clipPath',{id:`event-${laneIndex}-${eIndex}`});
+            e.intervals.forEach(i=>{const a=Date.parse(i.start_time),b=Date.parse(i.end_time);eventClip.append(node('rect',{x:plot.x(a)-(a===b?1:0),y:lane.top,width:Math.max(2,plot.x(b)-plot.x(a)),height:lane.height}));});defs.append(eventClip);
+            const overlay=node('g',{'clip-path':`url(#event-${laneIndex}-${eIndex})`,class:'event-overlay','data-event-id':e.id});
+            for(const segment of segments) for(const interval of e.intervals) {
+              const a=Date.parse(interval.start_time),b=Date.parse(interval.end_time);
+              if(timeOf(segment.at(-1))<a || timeOf(segment[0])>b)continue;
+              overlay.append(node('path',{d:pathFor(c,segment,lane,a,b),fill:'none',stroke:e.color,class:'event-curve',style:`stroke:${e.color}`}));
+            }
+            registerEventNode(e.key,overlay);overlays.append(overlay);
+          });
+          group.append(overlays);
+        }
+        drawAnomalyEndpoints(group, c, lane, segments);
         waves.append(group);
       });
       if(!lane.channels.some(c=>c.raw_count))svg.append(node('text',{x:left+20,y:lane.top+60,class:'empty-chart'},data?'此窗口没有原始采样，请缩小或移动视窗。':'正在加载原始曲线…'));
