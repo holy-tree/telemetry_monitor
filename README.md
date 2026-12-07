@@ -201,19 +201,27 @@ curl.exe -N 'http://127.0.0.1:8000/api/stream?sensor=accelerometer'
 
 ### 本地联调 Detector Agent
 
-在项目根目录启动工作台。如 Agent 要求鉴权，先在启动终端设置 `DETECTOR_AGENT_TOKEN`：
+在项目根目录启动工作台。以下示例使用已验证的 Agent 固定 UDP 端口 `18001`。如 Agent 要求鉴权，先在启动终端设置 `DETECTOR_AGENT_TOKEN`：
 
 ```powershell
-uv run python run_system.py --agent-url http://192.168.5.8:8100
+uv run python run_system.py --agent-url http://192.168.5.8:8100 --agent-udp-port 18001
 ```
 
 1. 打开 <http://127.0.0.1:8000/>，创建实验，检测器选择 **Detector Agent**，填写对方提供的算法 ID（如 `smed`）。进入 **生成器**，勾选已配置的设备，填写时长（`1800` 秒即半小时，最多 `3600` 秒），点 **开始仿真**。当前查看设备使用表单里的运行设置，其他设备使用各自上次的设置或默认值。
 2. 主服务通过 HTTP `8100` 创建任务，等 `ready` 后才向 `udp_endpoint` 发送遥测。页面会显示发送帧数、实时 CPU、内存、吞吐、P95 延迟及告警。曲线上红色斜线表示故障真值，绿色斜线表示 Agent 预测；告警打开时绿色区间暂时跟随最新遥测，关闭后固定结束时间。悬停可查看通道和起止时间。CPU 和内存来自远端检测子进程。
 3. 到时间或点击 **结束并评估**，主服务排空发送队列并通知 Agent 收尾。确认收帧和处理计数、拉完结果后，ESA 对整轮公共时间窗口评分一次。点击 **查看本轮结果**，切到本实验的评估器查看评分、曲线和逐通道结果。无法确认输入或结果完整时会显示失败原因。
 
-默认每秒按游标拉取 Agent 的 `/results`，本地无需开放回调端口。生产环境可额外配置 `--agent-callback-url http://192.168.9.100:8000/api/agent/results`；双方必须设置相同的 `DETECTOR_CALLBACK_TOKEN`，并确认 Agent 能访问该地址。约定固定 UDP 端口时可传 `--agent-udp-port`。正常部署需要从生成器服务器访问 Agent 的 HTTP `8100` 和任务 UDP 端口。
+默认每秒按游标拉取 Agent 的 `/results`，本地无需开放回调端口。生产环境可额外配置 `--agent-callback-url http://192.168.9.100:8000/api/agent/results`；双方必须设置相同的 `DETECTOR_CALLBACK_TOKEN`，并确认 Agent 能访问该地址。`--agent-udp-port` 省略或设为 `0` 时，由 Agent 自动分配任务端口。生成器必须既能访问 Agent 的 HTTP `8100`，也能向任务返回的 `udp_endpoint` 发送 UDP。
 
 新检测器通过 [`telemetry_monitor/detectors.py`](telemetry_monitor/detectors.py) 的 `Detector` 接口接入：准备任务、非阻塞接收样本、拉取实时事件、返回最终预测区间和指标、清理资源。服务端管理远端地址和令牌；项目只配置适配器及算法 ID。运行记录保存启动时的配置和最后确认的算法版本。
+
+#### 排查「输入不完整：预期 100，收到 0，处理 0」
+
+HTTP 创建任务成功只说明控制接口可达。通过 Agent 的 `GET /v1/tasks/<task_id>` 检查 `udp_endpoint` 和 `statistics.received_packets`。如果本地已生成样本，而 Agent 的收包数仍为 `0`，优先检查 UDP 地址和端口。
+
+一次本地联调中，HTTP 地址为 `192.168.5.8:8100`，Agent 返回的动态 UDP 地址为 `10.110.34.253:59682`，收包数为 `0`；此前发往同一 IP 的固定 UDP 端口 `18001` 已成功。遇到类似情况，先停止工作台，按上面的命令带 `--agent-udp-port 18001` 重启并重跑。`--udp-port` 是固定板卡发送模式的参数。
+
+若固定端口仍收不到，确认 Agent 正在监听并放行该 UDP 端口，同时检查生成器到 `udp_endpoint.host` 的路由。Windows 上可用 `Find-NetRoute -RemoteIPAddress 10.110.34.253` 查看是否走了 VPN 或代理虚拟网卡。若该地址不可达，请让 Agent 返回生成器可达的地址。
 
 ### 替换检测算法
 
