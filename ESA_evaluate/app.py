@@ -147,11 +147,14 @@ def create_app(test_config=None):
             embedded = request.args.get("embed") == "1" or "esa.project" in request.environ
             try:
                 saved = load_result(evaluation_id)
-                dataset, predictions = chart_dataset(evaluation_id, saved)
+                dataset, _ = chart_dataset(evaluation_id, saved)
                 result = saved["result"]
+                channel_groups = sensor_channel_groups(saved["request"]["channels"])
+                if not channel_groups:
+                    raise DataError("仿真结果缺少通道")
+                initial_channels = [row["id"] for row in channel_groups[0]["channels"]]
             except (DataError, KeyError, TypeError, ValueError, OverflowError):
                 abort(422, "无法读取仿真结果的曲线或评分数据")
-            initial = next(iter(predictions or dataset["labels"]), None)
             start, end = map(iso, dataset["window"])
             active = "results" if request.args.get("module") == "results" else "curves"
             return render_template("index.html", dataset=dataset, cfg=dataset["config"], source="simulation",
@@ -159,9 +162,9 @@ def create_app(test_config=None):
                                                    sample_count=saved["sample_count"], window=list(map(iso, dataset["evaluation_window"]))),
                                    monitor_url=app.config["TELEMETRY_MONITOR_URL"], result=result,
                                    chart=dict(kind="simulation", token=seal("simulation", evaluation_id), start=start, end=end,
-                                              channel=initial["channel"] if initial else dataset["channels"][0]),
-                                    embedded=embedded, active_module=active, sensor_labels=SENSOR_LABELS,
-                                     channel_groups=sensor_channel_groups(saved["request"]["channels"]),
+                                               channels=initial_channels),
+                                     embedded=embedded, active_module=active, sensor_labels=SENSOR_LABELS,
+                                     channel_groups=channel_groups,
                                     page_meta=dict(active_module=active, has_result=True))
         values = request.form if request.method == "POST" else request.args
         mission, source = values.get("mission", "Mission1"), values.get("source", "real")
@@ -264,7 +267,7 @@ def create_app(test_config=None):
             first = view["result"]["input_predictions"][0] if view["result"] and view["result"]["input_predictions"] else None
             view["chart"] = dict(token=seal("chart", chart_scope), start=cfg["start"], end=cfg["end"],
                                  navigation_start=bounds[0], navigation_end=bounds[1],
-                                 channel=first["channel"] if first else ds["channels"][0],
+                                  channels=[first["channel"] if first else ds["channels"][0]],
                                  date=(first["start"] if first else cfg["start"])[:10])
         try:
             view["board"] = rankings.board()

@@ -7,6 +7,7 @@
   if (!page.chart) return;
   const BASE = document.querySelector('meta[name="app-base"]')?.content || '';
   const simulation = page.chart.kind === 'simulation';
+  const workspace = window.ESAWorkspace;
   const localTime = window.ESATimeDisplay;
   const lifecycle=new AbortController();
   const isActive=()=>!document.getElementById('module-curves')?.hidden;
@@ -23,7 +24,8 @@
   const sensorButtons = [...picker.querySelectorAll('[data-sensor-target]')];
   const sensorGroups = [...picker.querySelectorAll('[data-channel-group]')];
   let activeSensor = null;
-  let selected = allBoxes.filter(b => b.checked).map(b => b.value);
+  let selected = simulation ? workspace.simulationChannels : allBoxes.filter(b => b.checked).map(b => b.value);
+  if (simulation) markChannels(selected);
   let data = null, controller = null, serial = 0, timer = null, frame = null, stale = false;
   let checkpoints = [], checkpointIndex = -1, needCheckpoints = true, history = [];
   let hoveredChannel = null, pinnedChannel = null, activeEvent = null, plot = null, hover = null;
@@ -85,9 +87,17 @@
     if (!options.keepCheckpoint) checkpointText();
     if (options.request !== false) schedule(options.delay ?? 150);
   }
+  function cancelLoad() {
+    clearTimeout(timer); if (controller) controller.abort(); ++serial;
+    loading = false;
+  }
   function schedule(delay = 150) {
     if (stale || !isActive()) return;
-    clearTimeout(timer); if (controller) controller.abort(); ++serial;
+    cancelLoad();
+    if (!selected.length) {
+      status.textContent = '未选择通道，请在通道选择器中勾选。';
+      return;
+    }
     status.textContent = '视窗已更新，正在加载对应数据… 显示处理不参与评分。';
     timer = setTimeout(load, delay);
   }
@@ -407,7 +417,7 @@
         drawAnomalyEndpoints(group, c, lane, segments);
         waves.append(group);
       });
-      if(!lane.channels.some(c=>c.raw_count))svg.append(node('text',{x:left+20,y:lane.top+60,class:'empty-chart'},data?'此窗口没有原始采样，请缩小或移动视窗。':'正在加载原始曲线…'));
+      if(!lane.channels.some(c=>c.raw_count))svg.append(node('text',{x:left+20,y:lane.top+60,class:'empty-chart'},!selected.length?'未选择通道。':data?'此窗口没有原始采样，请缩小或移动视窗。':'正在加载原始曲线…'));
     });
     svg.prepend(grid); svg.append(waves,boundaries);
     if(checkpointIndex>=0 && checkpoints[checkpointIndex]){
@@ -544,12 +554,20 @@
 
   const marked = () => allBoxes.filter(box=>box.checked);
   const currentBoxes = () => sensorGroups.length ? allBoxes.filter(box=>box.closest('[data-channel-group]').dataset.channelGroup===activeSensor) : allBoxes;
+  function markChannels(channels) {
+    const names = new Set(channels);
+    allBoxes.forEach(box => { box.checked = names.has(box.value); });
+  }
   function countChannels(){
     const checked = marked(), count = checked.length;
-    $('chart-channel-count').textContent = sensorGroups.length ? selected.length : count;
+    $('chart-channel-count').textContent = simulation ? selected.length : count;
+    if (simulation) {
+      $('chart-apply-channels').disabled = count === selected.length && checked.every(box => selected.includes(box.value));
+    } else if (sensorGroups.length) {
+      $('chart-apply-channels').disabled = !count;
+    }
     if (!sensorGroups.length) return;
     $('chart-channel-draft').textContent = `共勾选 ${count} 个通道`;
-    $('chart-apply-channels').disabled = !count;
     $('chart-clear-group').disabled = !currentBoxes().some(box=>box.checked);
     $('chart-select-all').disabled = currentBoxes().every(box=>box.checked);
     for (const button of sensorButtons) {
@@ -564,10 +582,27 @@
     activeSensor = sensor ?? sensorGroups[0].dataset.channelGroup;
     for (const button of sensorButtons) button.setAttribute('aria-pressed', String(button.dataset.sensorTarget===activeSensor));
     for (const group of sensorGroups) group.hidden = group.dataset.channelGroup!==activeSensor;
+  }
+  function displayChannels(names) {
+    if (stale) return;
+    selected = names;
+    markChannels(names);
+    if (!currentBoxes().some(box => box.checked)) showSensor(marked()[0]?.closest('[data-channel-group]')?.dataset.channelGroup);
+    needCheckpoints = true; checkpoints = []; checkpointIndex = -1;
+    for (const entry of history) entry.checkpoint = -1;
+    activeEvent = null; hoveredChannel = null; pinnedChannel = null; data = null;
+    $('chart-event-navigation').hidden = true;
+    error.hidden = true;
     countChannels();
+    buildLegends();
+    checkpointText();
+    if (isActive()) schedule(0);
+    else cancelLoad();
+    renderSoon();
   }
   showSensor(marked()[0]?.closest('[data-channel-group]')?.dataset.channelGroup);
-  sensorButtons.forEach(button=>button.addEventListener('click',()=>{if(!stale)showSensor(button.dataset.sensorTarget);}));
+  countChannels();
+  sensorButtons.forEach(button=>button.addEventListener('click',()=>{if(!stale){showSensor(button.dataset.sensorTarget);countChannels();}}));
   allBoxes.forEach(b=>b.addEventListener('change',countChannels));
   search?.addEventListener('input',event=>{const text=event.target.value.trim().toLowerCase();allBoxes.forEach(b=>{b.parentElement.hidden=!(b.value.toLowerCase().includes(text)||b.parentElement.textContent.toLowerCase().includes(text));});});
   $('chart-select-all').addEventListener('click',()=>{currentBoxes().forEach(b=>{b.checked=true;});countChannels();});
@@ -585,12 +620,13 @@
   document.addEventListener('pointerdown', event => {
     if (navigationMenu.open && !navigationMenu.contains(event.target)) navigationMenu.open = false;
   }, {signal:lifecycle.signal});
+  if (simulation) window.addEventListener('esa:simulation-channels', ({detail}) => displayChannels(detail), {signal:lifecycle.signal});
   $('chart-apply-channels').addEventListener('click',()=>{
-    const names=marked().map(b=>b.value);if(!names.length){error.textContent='请至少选择一个通道。';error.hidden=false;return;}
-    selected=names;needCheckpoints=true;checkpoints=[];checkpointIndex=-1;activeEvent=null;hoveredChannel=null;pinnedChannel=null;data=null;
-    countChannels();
+    const names=marked().map(b=>b.value);
+    if(!simulation && !names.length){error.textContent='请至少选择一个通道。';error.hidden=false;return;}
+    if (simulation) workspace.setSimulationChannels(names);
+    else displayChannels(names);
     if(picker.open){picker.open=false;summary.focus();}
-    schedule(0);renderSoon();
   });
   preset.addEventListener('change',()=>{
      if(preset.value==='custom')return;remember();const lengths={year:366*DAY,month:30*DAY,week:7*DAY,day:DAY,hour:3600000,'30s':30000,'10s':10000,'5s':5000,'1s':1000};
@@ -628,7 +664,7 @@
     },
     show(){if(stale)return;draw();if(!loading&&(!data||lastWidth!==Math.max(900,scroll.clientWidth-2)))schedule(0);},
     destroy(){stale=true;++serial;clearTimeout(timer);clearTimeout(wheelEnd);clearTimeout(resizeTimer);if(frame)cancelAnimationFrame(frame);if(controller)controller.abort();lifecycle.abort();data=null;}};
-  date.min=inputTime(domain[0]);date.max=inputTime(domain[1]);updateRangeControls();draw();load();
+  date.min=inputTime(domain[0]);date.max=inputTime(domain[1]);updateRangeControls();draw();schedule(0);
   }
   window.ESAChart={init,selectChannel(channel){instance?.selectChannel(channel);},destroy(){const old=instance;instance=null;old?.destroy();}};
 })();

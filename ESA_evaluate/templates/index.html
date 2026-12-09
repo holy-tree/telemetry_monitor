@@ -88,7 +88,7 @@
     <div class="chart-toolbar chart-tool-row">
       {% set grouped = channel_groups and channel_groups|length > 1 %}
       <details class="chart-channel-picker{% if grouped %} grouped-picker{% endif %}" name="raw-chart-tools">
-        <summary>{{ '传感器 / 通道' if grouped else '选择通道' }} · <span id="chart-channel-count">1</span> 个</summary>
+        <summary>{{ '传感器 / 通道' if channel_groups else '选择通道' }} · <span id="chart-channel-count">{{ chart.channels|length }}</span> 个</summary>
         <div class="channel-picker-body">
           {% if grouped %}
           <div class="channel-picker-grid">
@@ -100,18 +100,18 @@
               {% for group in channel_groups %}
               <div id="channel-group-{{ group.id }}" data-channel-group="{{ group.id }}" class="channel-options" role="group" aria-labelledby="channel-heading-{{ group.id }}" hidden>
                 <div class="channel-group-heading"><strong id="channel-heading-{{ group.id }}">{{ group.label }}</strong><span>{{ group.channels|length }} 个通道</span></div>
-                {% for c in group.channels %}<label class="channel-option" title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id == chart.channel }}><span>{{ c.label }}</span><small>{{ c.unit }}</small></label>{% endfor %}
+                 {% for c in group.channels %}<label class="channel-option" title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id in chart.channels }}><span>{{ c.label }}</span><small>{{ c.unit }}</small></label>{% endfor %}
               </div>
               {% endfor %}
             </div>
           </div>
           <div class="channel-picker-footer">
-            <span id="chart-channel-draft" role="status">已勾选 1 个</span>
+             <span id="chart-channel-draft" role="status">共勾选 {{ chart.channels|length }} 个通道</span>
             <div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选此设备</button><button type="button" id="chart-clear-group" class="quiet">清空此设备</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div>
           </div>
           {% else %}
           <input id="chart-channel-search" type="search" placeholder="搜索通道" aria-label="搜索图表通道">
-          <div id="chart-channels" class="channel-options">{% if channel_groups %}{% for c in channel_groups[0].channels %}<label title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id == chart.channel }}>{{ c.label }} <small>{{ c.unit }}</small></label>{% endfor %}{% else %}{% for c in dataset.channels %}<label><input type="checkbox" value="{{ c }}" {{ 'checked' if c == chart.channel }}>{{ c }}</label>{% endfor %}{% endif %}</div>
+           <div id="chart-channels" class="channel-options">{% if channel_groups %}{% for c in channel_groups[0].channels %}<label title="{{ c.id }}"><input type="checkbox" value="{{ c.id }}" {{ 'checked' if c.id in chart.channels }}>{{ c.label }} <small>{{ c.unit }}</small></label>{% endfor %}{% else %}{% for c in dataset.channels %}<label><input type="checkbox" value="{{ c }}" {{ 'checked' if c in chart.channels }}>{{ c }}</label>{% endfor %}{% endif %}</div>
           <div class="toolbar"><button type="button" id="chart-select-all" class="quiet">全选</button><button type="button" id="chart-select-first" class="quiet">仅保留首个</button><button type="button" id="chart-apply-channels" class="secondary">应用通道</button></div>
           {% endif %}
         </div>

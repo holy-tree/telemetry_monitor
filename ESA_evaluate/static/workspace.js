@@ -8,6 +8,16 @@
                                             star_tracker:'星敏感器',sun_sensor:'太阳敏感器',battery:'锂电池'}));
   let active=null, booted=false, chartStale=false;
   function page(){return JSON.parse($('page-data').textContent);}
+  const initialChart = page().chart;
+  let simulationChannels = initialChart?.kind === 'simulation' ? initialChart.channels : null;
+  function setSimulationChannels(channels) {
+    if (!simulationChannels) return false;
+    const next = new Set(channels);
+    if (next.size === simulationChannels.length && simulationChannels.every(channel => next.has(channel))) return false;
+    simulationChannels = [...next];
+    window.dispatchEvent(new CustomEvent('esa:simulation-channels', {detail: simulationChannels}));
+    return true;
+  }
   function status(text,isError=false){const box=$('workspace-status');box.textContent=text;box.hidden=!text;box.classList.toggle('is-error',isError);}
   function simulationUrl(id){return `${BASE}/?${new URLSearchParams({evaluation_id:id})}#curves`;}
   async function loadSimulations(openLatest){
@@ -132,9 +142,10 @@
         const boxes=[...document.querySelectorAll('#chart-channels input[type=checkbox]')];
         const channel=channelLink.dataset.chartChannel;
         if(chartStale||!boxes.some(box=>box.value===channel))return;
-        boxes.forEach(box=>{box.checked=box.value===channel;});
+        if (simulationChannels) setSimulationChannels([channel]);
+        else boxes.forEach(box=>{box.checked=box.value===channel;});
         show('curves',{focus:true,top:0});
-        window.ESAChart?.selectChannel(channel);
+        if (!simulationChannels) window.ESAChart?.selectChannel(channel);
         return;
       }
       const target=event.target.closest('[data-module-target],[data-module-link]');if(!target)return;
@@ -165,6 +176,7 @@
     show(state.is_post?state.active_module:names.includes(hash)?hash:state.active_module||names[0],
          {openLatest:!state.is_post && hash==='curves' && !location.search});
   }
-  window.ESAWorkspace={show,status,invalidate,applyResponse,get active(){return active;}};
+  window.ESAWorkspace={show,status,invalidate,applyResponse,setSimulationChannels,
+    get active(){return active;},get simulationChannels(){return simulationChannels;}};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
 })();

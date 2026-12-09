@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 
 from datasets import iso
@@ -79,10 +80,12 @@ def test_archived_curves_support_channels_gaps_and_prediction_navigation(client,
 def test_multi_device_archive_exposes_sensor_groups_and_cross_device_curve_request(client, tmp_path):
     saved = save_archive(client, tmp_path)
     saved["sensor"] = "多设备"
-    extra = [dict(id="sun_sensor_cell_0", unit="V"), dict(id="battery_soc", unit="%"),
+    extra = [dict(id="magnetometer_x", unit="nT"), dict(id="gyroscope_y", unit="rad/s"),
+             dict(id="gyroscope_z", unit="rad/s"), dict(id="sun_sensor_cell_0", unit="V"), dict(id="battery_soc", unit="%"),
              dict(id="custom_reading", unit="1")]
     payload = saved["request"]
-    payload["channels"].extend(extra)
+    payload["channels"] = extra[:1] + payload["channels"] + extra[1:]
+    payload["predictions"].insert(0, dict(channel="magnetometer_x", start_s=BASE + 1, end_s=BASE + 2))
     for row in saved["telemetry"]:
         row["values"].update({channel["id"]: 1.0 for channel in extra})
     saved["result"] = evaluate_request(payload)
@@ -90,11 +93,15 @@ def test_multi_device_archive_exposes_sensor_groups_and_cross_device_curve_reque
 
     page = client.get(f"/?evaluation_id={EVALUATION_ID}&embed=1")
     html = page.get_data(as_text=True)
-    for sensor in ["gyroscope", "sun_sensor", "battery", "other"]:
+    for sensor in ["gyroscope", "magnetometer", "sun_sensor", "battery", "other"]:
         assert f'data-sensor-target="{sensor}"' in html
         assert f'data-channel-group="{sensor}"' in html
     assert "第 1 路电压" in html
     chart = page_data(page)["chart"]
+    gyro_channels = ["gyroscope_x", "gyroscope_y", "gyroscope_z"]
+    assert chart["channels"] == gyro_channels
+    assert re.findall(r'<input type="checkbox" value="([^"]+)" checked>', html) == gyro_channels
+    assert re.findall(r'<input type="checkbox" data-result-channel value="([^"]+)" checked>', html) == gyro_channels
     response = client.post("/api/series", json=dict(kind="simulation", token=chart["token"],
                            channels=[CHANNEL, "sun_sensor_cell_0"], view_start=chart["start"], view_end=chart["end"]))
     assert response.status_code == 200

@@ -16,6 +16,7 @@
     channels: [...fieldset.querySelectorAll('[data-result-channel]')],
   }));
   const channelBoxes = sensors.flatMap(sensor => sensor.channels);
+  const workspace = window.ESAWorkspace;
   const aggregation = $('result-aggregation');
   const fullAggregationText = aggregation.textContent;
   const fullAggregation = JSON.parse(fullAggregationText);
@@ -209,17 +210,30 @@
   picker.addEventListener('change', event => {
     const sensor = sensors.find(group => group.box === event.target);
     if (sensor) sensor.channels.forEach(box => { box.checked = sensor.box.checked; });
-    render();
+    applySelection();
   });
+  function applySelection() {
+    const selected = channelBoxes.filter(box => box.checked).map(box => box.value);
+    if (!workspace.setSimulationChannels(selected)) render();
+  }
   function checkAll(checked) {
     channelBoxes.forEach(box => { box.checked = checked; });
-    render();
+    applySelection();
   }
   $('result-channels-all').addEventListener('click', () => checkAll(true));
   $('result-channels-none').addEventListener('click', () => checkAll(false));
   $('channel-table-reset').addEventListener('click',()=>{
-    filters.clear(); sortKey=null; direction='none'; $('channel-search').value=''; closeFilter(); checkAll(true);
+    filters.clear(); sortKey=null; direction='none'; $('channel-search').value=''; closeFilter();
+    channelBoxes.forEach(box => { box.checked = box.defaultChecked; });
+    applySelection();
   });
+  if (workspace.simulationChannels) {
+    window.addEventListener('esa:simulation-channels', ({detail}) => {
+      const selected = new Set(detail);
+      channelBoxes.forEach(box => { box.checked = selected.has(box.value); });
+      render();
+    });
+  }
   render();
   }
   window.ESAChannelTable = {init};
