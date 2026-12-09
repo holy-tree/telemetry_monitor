@@ -318,7 +318,7 @@ class Experiments:
                                "ORDER BY r.submitted DESC, r.rowid DESC LIMIT 50", params)
         return [self.public(row) for row in rows]
 
-    def page(self, sensor=None, *, limit=50, offset=0, algorithm=None, start=None, end=None):
+    def page(self, sensor=None, *, limit=50, offset=0, algorithm=None, start=None, end=None, before=None):
         filters, params = [], []
         if sensor:
             filters.append("(s.sensor=? OR (r.source='agent_trial' AND EXISTS "
@@ -330,10 +330,26 @@ class Experiments:
             if value is not None:
                 filters.append(clause)
                 params.append(value)
+        if before is not None:
+            anchor = self.db.execute("SELECT submitted, rowid FROM reports WHERE id=?", (before,)).fetchone()
+            if anchor is None:
+                raise KeyError("分页起点已不存在，请重新打开记录列表")
+            filters.append("(r.submitted, r.rowid) < (?, ?)")
+            params.extend(anchor)
         where = "WHERE " + " AND ".join(filters) if filters else ""
         rows = self.db.execute(f"SELECT r.*, s.sensor FROM reports r JOIN sessions s ON s.id=r.session_id {where} "
                                "ORDER BY r.submitted DESC, r.rowid DESC LIMIT ? OFFSET ?", [*params, limit, offset])
         return [self.public(row) for row in rows]
+
+    def neighbors(self, evaluation_id):
+        neighbors = {}
+        for name, operator, order in (("previous", ">", "ASC"), ("next", "<", "DESC")):
+            row = self.db.execute(
+                f"SELECT id FROM reports WHERE (submitted, rowid) {operator} "
+                "(SELECT submitted, rowid FROM reports WHERE id=?) "
+                f"ORDER BY submitted {order}, rowid {order} LIMIT 1", (evaluation_id,)).fetchone()
+            neighbors[name] = row["id"] if row else None
+        return neighbors
 
     async def clear(self, config):
         where, params = ("WHERE start_s >= ? AND start_s < ?", (config.start_s, config.end_s)) if config.scope == "range" else ("", ())

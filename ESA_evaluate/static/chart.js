@@ -574,7 +574,17 @@
   $('chart-clear-group')?.addEventListener('click',()=>{currentBoxes().forEach(b=>{b.checked=false;});countChannels();});
   $('chart-select-first')?.addEventListener('click',()=>{const first=marked()[0]||allBoxes[0];allBoxes.forEach(b=>{b.checked=b===first;});countChannels();});
   const summary = picker.querySelector('summary');
-  picker.addEventListener('keydown',event=>{if(event.key==='Escape'&&picker.open){picker.open=false;summary.focus();}});
+  const navigationMenu = $('chart-navigation-menu');
+  picker.parentElement.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const menu = event.target.closest('details[open]');
+    if (!menu) return;
+    menu.open = false;
+    menu.querySelector('summary').focus();
+  });
+  document.addEventListener('pointerdown', event => {
+    if (navigationMenu.open && !navigationMenu.contains(event.target)) navigationMenu.open = false;
+  }, {signal:lifecycle.signal});
   $('chart-apply-channels').addEventListener('click',()=>{
     const names=marked().map(b=>b.value);if(!names.length){error.textContent='请至少选择一个通道。';error.hidden=false;return;}
     selected=names;needCheckpoints=true;checkpoints=[];checkpointIndex=-1;activeEvent=null;hoveredChannel=null;pinnedChannel=null;data=null;

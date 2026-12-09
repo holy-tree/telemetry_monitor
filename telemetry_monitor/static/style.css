@@ -192,14 +192,36 @@ a { color: var(--primary); overflow-wrap: anywhere; }
 .local-test summary, .connection-details summary { cursor: pointer; }
 .connection-details { font-size: .75rem; color: var(--muted); }
 .local-test summary .badge { margin-left: .5rem; }
-.evaluation-toolbar, .record-navigation { display: flex; align-items: center; gap: .5rem; }
-.evaluation-toolbar { flex-wrap: wrap; padding-bottom: .7rem; border-bottom: 1px solid var(--line); }
-.evaluation-toolbar label { font-weight: 650; font-size: .8rem; color: var(--muted); }
-.evaluation-toolbar select { width: min(100%, 25rem); min-height: 34px; background: var(--surface); font-size: .83rem; }
-.record-navigation { gap: .25rem; }
-.record-navigation button { min-height: 34px; }
-.text-button { color: var(--muted); font-size: .8rem; background: transparent; border-color: transparent; }
-.text-button:hover { color: var(--fault); }
+.evaluation-toolbar { padding: .85rem clamp(.8rem, 2vw, 1.15rem); box-shadow: 0 3px 14px #172b3d08; }
+.evaluation-toolbar-heading, .evaluation-record-controls, .record-navigation { display: flex; align-items: center; gap: .6rem; }
+.evaluation-toolbar-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: .55rem; }
+.evaluation-record-controls { flex-wrap: wrap; }
+.evaluation-picker-wrap { position: relative; flex: 1 1 24rem; min-width: 0; }
+#evaluation-picker { display: flex; align-items: center; justify-content: space-between; gap: .6rem; width: 100%; min-height: 42px; padding-inline: .65rem; background: var(--primary-soft); color: var(--ink); font-size: .9rem; font-weight: 620; text-align: left; }
+#evaluation-picker:enabled { border-color: var(--primary); }
+#evaluation-picker-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#evaluation-picker svg { flex: 0 0 1rem; width: 1rem; height: 1rem; fill: none; stroke: var(--primary); stroke-width: 1.5; }
+#evaluation-picker[aria-expanded="true"] svg { transform: rotate(180deg); }
+.evaluation-picker-panel { position: absolute; z-index: 3; top: calc(100% + .35rem); inset-inline: 0; padding: .3rem; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 22px #172b3d24; }
+.evaluation-record-list { max-height: min(18rem, 45vh); overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.evaluation-record-list button { display: block; width: 100%; padding: .42rem .55rem; border: 0; font-size: .82rem; font-weight: 500; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.evaluation-record-list button[aria-current="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
+.evaluation-record-list button:focus-visible { outline-offset: -2px; }
+.evaluation-list-status { padding: .25rem .55rem; font-size: .76rem; }
+.evaluation-list-status:empty { display: none; }
+.evaluation-load-more { width: 100%; min-height: 30px; border: 0; color: var(--muted); font-size: .76rem; }
+.evaluation-load-more[aria-disabled="true"] { opacity: .55; cursor: progress; }
+.evaluation-picker-hint { margin-top: .42rem; font-size: .78rem; }
+.record-navigation { flex-wrap: wrap; gap: .35rem; }
+.record-navigation button { min-height: 34px; color: var(--muted); font-size: .8rem; }
+.evaluation-management { position: relative; }
+.evaluation-management summary { padding: .2rem .35rem; border-radius: 6px; color: var(--muted); font-size: .8rem; cursor: pointer; }
+.evaluation-management summary:hover, .evaluation-management[open] summary { background: var(--panel); }
+.evaluation-management summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.evaluation-management-panel { position: absolute; top: calc(100% + .35rem); right: 0; z-index: 2; padding: .3rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 18px #172b3d20; }
+.evaluation-management:not([open]) > .evaluation-management-panel { display: none; }
+.evaluation-management-panel button { border-color: transparent; color: var(--fault); }
+.evaluation-management-panel button:hover:not(:disabled) { background: var(--fault-fill); }
 .evaluation-empty { padding: 3.25rem 1rem; text-align: center; }
 .evaluation-empty p { margin: .4rem 0 .7rem; overflow-wrap: anywhere; }
 .evaluation-detail { display: block; width: 100%; height: max(690px, 80vh); border: 0; background: transparent; }

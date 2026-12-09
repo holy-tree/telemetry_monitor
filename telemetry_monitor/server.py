@@ -627,15 +627,30 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
 
     @app.get("/api/evaluations")
     async def evaluations(sensor: SensorName | None = None, limit: int = 50, offset: int = 0,
-                          algorithm: str | None = None, start: float | None = None, end: float | None = None):
+                           algorithm: str | None = None, start: float | None = None, end: float | None = None,
+                           before: str | None = None, navigation: bool = False, current_id: str | None = None):
         local = bool(experiments and experiments.local_detector)
         if not 1 <= limit <= 100 or offset < 0:
             raise HTTPException(422, "评估记录分页参数无效")
-        records = experiments.page(sensor, limit=limit + 1, offset=offset, algorithm=algorithm,
-                                   start=start, end=end) if experiments else []
-        return {"enabled": experiments is not None, "local_detector": local,
-                "report_seconds": experiments.report_seconds if local else None,
-                "records": records[:limit], "has_more": len(records) > limit}
+        try:
+            records = experiments.page(sensor, limit=limit + 1, offset=offset, algorithm=algorithm,
+                                       start=start, end=end, before=before) if experiments else []
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+        visible = records[:limit]
+        response = {"enabled": experiments is not None, "local_detector": local,
+                    "report_seconds": experiments.report_seconds if local else None,
+                    "records": visible, "has_more": len(records) > limit}
+        if navigation:
+            current = next((row for row in visible if row["id"] == current_id), None)
+            if current is None and current_id and experiments:
+                try:
+                    current = experiments.summary(current_id)
+                except KeyError:
+                    pass
+            current = current or next((row for row in visible if row["url"]), None) or next(iter(visible), None)
+            response.update(current=current, neighbors=experiments.neighbors(current["id"]) if current else {})
+        return response
 
     @app.get("/api/trials")
     async def trial_history():

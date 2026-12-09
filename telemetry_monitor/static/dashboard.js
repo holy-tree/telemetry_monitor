@@ -8,12 +8,11 @@ let devices = {}, plots = [chart], selected = "gyroscope", stream = null;
 let reconnectTimer = null;
 const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Map();
 const deviceStatuses = new Map();
-let evaluationSignature = null;
 let evaluationsEnabled = false, evaluationRefresh = 0;
 let agent = {enabled: false, active: false, episode: null}, agentRefresh = 0;
 const agentPhases = {preparing: "准备检测器", sending: "采样运行中", finishing: "检测收尾",
   scoring: "ESA 评分中", completed: "评估完成", failed: "运行失败", interrupted: "运行中断"};
-let activeTab, evaluationId, evaluationOffset = 0;
+let activeTab, evaluationId, evaluationModule;
 const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
 const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
 const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
@@ -172,6 +171,7 @@ function controls() {
   $("pause-all").dataset.action = resumeAll ? "resume" : "pause";
   $("pause-all").disabled = $("stop-all").disabled = busy || !(anyRunning || anyPaused);
   $("device-picker").disabled = busy || !deviceOptions.size;
+  $("evaluation-management").hidden = !evaluationsEnabled;
   $("open-evaluation-cleanup").disabled = busy || !evaluationsEnabled;
   $("confirm-evaluation-cleanup").disabled = $("cancel-evaluation-cleanup").disabled = busy;
   $("start").disabled = busy || !state || running || agentOwnsDevice;
@@ -665,7 +665,10 @@ function showTab(tab, id = null, updateUrl = true) {
     if (location.pathname + location.search !== target) history.pushState(null, "", target);
   }
   if (activeTab === "evaluator") refreshEvaluations().catch((e) => say(e.message, true));
-  else scheduleDraw();
+  else {
+    closeEvaluationPicker();
+    scheduleDraw();
+  }
 }
 
 function restoreTab() {
@@ -691,29 +694,46 @@ function showEvaluation(entry) {
   $("evaluation-empty").hidden = !frame.hidden;
   if (!entry?.url) {
     if (frame.hasAttribute("src")) frame.removeAttribute("src");
+    delete frame.dataset.recordUrl;
     frame.style.removeProperty("height");
     return;
   }
   const url = new URL(entry.url, location.href);
   url.searchParams.set("embed", "1");
-  if (frame.src !== url.href) {
-    frame.style.removeProperty("height");
-    frame.src = url.href;
+  // Polling the same record should not reload the iframe after its tab changes.
+  if (frame.dataset.recordUrl === url.href) return;
+  frame.dataset.recordUrl = url.href;
+  if (evaluationModule) {
+    url.searchParams.set("module", evaluationModule);
+    url.hash = evaluationModule;
   }
+  frame.style.removeProperty("height");
+  frame.src = url.href;
 }
 
 window.addEventListener("message", (event) => {
   const frame = $("evaluation-detail");
   if (frame.hidden || !frame.hasAttribute("src") || event.source !== frame.contentWindow) return;
   const url = new URL(frame.src);
-  const {type, evaluationId: id, height} = event.data ?? {};
-  if (event.origin !== url.origin || type !== "esa:embedded-height" || id !== url.searchParams.get("evaluation_id")
-      || !Number.isFinite(height) || height < 1) return;
-  frame.style.height = `${Math.ceil(height)}px`;
+  const {type, evaluationId: id, height, module} = event.data ?? {};
+  if (event.origin !== url.origin || id !== url.searchParams.get("evaluation_id")) return;
+  if (type === "esa:embedded-module" && (module === "curves" || module === "results")) {
+    evaluationModule = module;
+  } else if (type === "esa:embedded-height" && Number.isFinite(height) && height >= 1) {
+    frame.style.height = `${Math.ceil(height)}px`;
+  }
 });
 
-const pageSize = 20;
+const evaluationPageSize = 20;
 const evaluationStatuses = {waiting: "等待数据", scoring: "评分中", completed: "已评分", incomplete: "数据不完整", failed: "评分失败"};
+const evaluationPicker = $("evaluation-picker");
+const evaluationPickerWrap = $("evaluation-picker-wrap");
+const evaluationPickerPanel = $("evaluation-picker-panel");
+const evaluationRecordList = $("evaluation-record-list");
+const evaluationListStatus = $("evaluation-list-status");
+const evaluationLoadMore = $("evaluation-load-more");
+let evaluationPage = null;
+let evaluationListSignature = null, evaluationCursor = null, evaluationHasMore = false, evaluationListRequest = null;
 
 function evaluationLabel(entry) {
   const timestamp = new Date(entry.start_s * 1000).toLocaleString("zh-CN");
@@ -725,23 +745,18 @@ function evaluationLabel(entry) {
 async function refreshEvaluations() {
   if (activeTab !== "evaluator") return;
   const serial = ++evaluationRefresh;
-  const result = await request(`/api/evaluations?limit=${pageSize}&offset=${evaluationOffset}`);
+  const query = new URLSearchParams({limit: evaluationPageSize, navigation: "true"});
+  if (evaluationId) query.set("current_id", evaluationId);
+  const result = await request(`/api/evaluations?${query}`);
   if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
-  if (!result.records.length && evaluationOffset > 0) {
-    evaluationOffset = Math.max(0, evaluationOffset - pageSize);
-    return refreshEvaluations();
-  }
+  const current = result.current;
+  const changed = current?.id !== evaluationPage?.current?.id;
+  evaluationPage = result;
   evaluationsEnabled = result.enabled;
   controls();
-  $("evaluation-nav").hidden = !result.has_more && evaluationOffset === 0;
-  $("evaluation-prev").disabled = evaluationOffset < pageSize;
-  $("evaluation-next").disabled = !result.has_more;
-  let current = result.records.find((entry) => entry.id === evaluationId);
-  if (!current && evaluationId) {
-    current = await request(`/api/evaluations/${encodeURIComponent(evaluationId)}`).catch(() => null);
-    if (activeTab !== "evaluator" || serial !== evaluationRefresh) return;
-  }
-  current ??= result.records.find((entry) => entry.url) ?? result.records[0];
+  $("evaluation-nav").hidden = !result.neighbors.previous && !result.neighbors.next;
+  $("evaluation-prev").disabled = !result.neighbors.previous;
+  $("evaluation-next").disabled = !result.neighbors.next;
   showEvaluation(current);
   if (!current?.url) {
     $("evaluation-status").textContent = current ? evaluationStatuses[current.status] ?? "等待评估" :
@@ -755,25 +770,117 @@ async function refreshEvaluations() {
       await refreshEvaluations();
     });
   }
-  const choices = result.records.map((entry) => [entry.id, evaluationLabel(entry)]);
-  if (current && !choices.some(([id]) => id === current.id)) choices.unshift([current.id, evaluationLabel(current)]);
-  const signature = JSON.stringify(choices);
-  const picker = $("evaluation-picker");
-  if (signature !== evaluationSignature) {
-    evaluationSignature = signature;
-    options(picker, choices.length ? choices : [["", "暂无记录"]]);
+  $("evaluation-picker-value").textContent = current ? evaluationLabel(current) : "暂无记录";
+  evaluationPicker.disabled = !current;
+  $("evaluation-picker-hint").hidden = !current;
+  if (!current) closeEvaluationPicker();
+  if (changed) for (const option of evaluationRecordList.children) {
+    option.setAttribute("aria-current", String(option.dataset.evaluationId === current?.id));
   }
-  picker.disabled = !choices.length;
-  if (picker.value !== (current?.id ?? "")) picker.value = current?.id ?? "";
 }
 
-$("evaluation-picker").onchange = (event) => showTab("evaluator", event.target.value);
-for (const [id, step] of [["evaluation-prev", -1], ["evaluation-next", 1]]) $(id).onclick = () => {
-  evaluationOffset = Math.max(0, evaluationOffset + step * pageSize);
-  evaluationId = null;
-  history.replaceState(null, "", workspaceLink("evaluator"));
-  refreshEvaluations().catch((e) => say(e.message, true));
-};
+function appendEvaluationChoices(records) {
+  const current = evaluationPage.current?.id;
+  evaluationRecordList.append(...records.map((entry) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.dataset.evaluationId = entry.id;
+    option.setAttribute("aria-current", String(entry.id === current));
+    option.textContent = evaluationLabel(entry);
+    return option;
+  }));
+}
+
+function closeEvaluationPicker(restoreFocus = false) {
+  evaluationPickerPanel.hidden = true;
+  evaluationPicker.setAttribute("aria-expanded", "false");
+  if (restoreFocus) evaluationPicker.focus();
+}
+
+function openEvaluationPicker() {
+  const {records, has_more: more} = evaluationPage;
+  const signature = JSON.stringify([more, records.map((entry) => [entry.id, evaluationLabel(entry)])]);
+  if (signature !== evaluationListSignature) {
+    evaluationListSignature = signature;
+    evaluationListRequest = null;
+    evaluationCursor = records.at(-1)?.id;
+    evaluationHasMore = more;
+    evaluationRecordList.replaceChildren();
+    appendEvaluationChoices(records);
+    evaluationRecordList.scrollTop = 0;
+    evaluationListStatus.textContent = "";
+    evaluationLoadMore.hidden = !more;
+    evaluationLoadMore.removeAttribute("aria-disabled");
+  }
+  evaluationPickerPanel.hidden = false;
+  evaluationPicker.setAttribute("aria-expanded", "true");
+  (evaluationRecordList.querySelector('[aria-current="true"]') ?? evaluationRecordList.firstElementChild)?.focus();
+}
+
+async function loadOlderEvaluations() {
+  if (evaluationListRequest || !evaluationHasMore) return;
+  const before = encodeURIComponent(evaluationCursor);
+  const last = evaluationRecordList.lastElementChild;
+  const pending = request(`/api/evaluations?limit=${evaluationPageSize}&before=${before}`);
+  evaluationListRequest = pending;
+  evaluationListStatus.textContent = "正在加载更早记录…";
+  evaluationLoadMore.setAttribute("aria-disabled", "true");
+  try {
+    const result = await pending;
+    if (evaluationListRequest !== pending) return;
+    appendEvaluationChoices(result.records);
+    evaluationCursor = result.records.at(-1)?.id ?? evaluationCursor;
+    evaluationHasMore = result.has_more;
+    evaluationListStatus.textContent = "";
+    if (document.activeElement === evaluationLoadMore) last?.nextElementSibling?.focus();
+  } catch (error) {
+    if (evaluationListRequest !== pending) return;
+    evaluationListSignature = null;
+    evaluationListStatus.textContent = error.message;
+  } finally {
+    if (evaluationListRequest === pending) {
+      evaluationListRequest = null;
+      evaluationLoadMore.hidden = !evaluationHasMore;
+      evaluationLoadMore.removeAttribute("aria-disabled");
+    }
+  }
+}
+
+evaluationPicker.onclick = () => evaluationPickerPanel.hidden ? openEvaluationPicker() : closeEvaluationPicker();
+evaluationLoadMore.onclick = loadOlderEvaluations;
+evaluationRecordList.addEventListener("scroll", () => {
+  const remaining = evaluationRecordList.scrollHeight - evaluationRecordList.scrollTop - evaluationRecordList.clientHeight;
+  if (!evaluationPickerPanel.hidden && remaining < 48) loadOlderEvaluations();
+}, {passive: true});
+evaluationRecordList.addEventListener("click", (event) => {
+  const option = event.target.closest("[data-evaluation-id]");
+  if (!option) return;
+  closeEvaluationPicker(true);
+  showTab("evaluator", option.dataset.evaluationId);
+});
+evaluationPickerWrap.addEventListener("keydown", (event) => {
+  if (evaluationPickerPanel.hidden) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeEvaluationPicker(true);
+  } else if (event.target.parentElement === evaluationRecordList && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+    event.preventDefault();
+    const next = event.key === "ArrowUp" ? event.target.previousElementSibling : event.target.nextElementSibling;
+    (next ?? (event.key === "ArrowDown" && !evaluationLoadMore.hidden ? evaluationLoadMore : null))?.focus();
+  }
+});
+evaluationPickerWrap.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !evaluationPickerWrap.contains(event.relatedTarget)) closeEvaluationPicker();
+});
+for (const [id, direction] of [["evaluation-prev", "previous"], ["evaluation-next", "next"]]) {
+  $(id).onclick = () => {
+    const target = evaluationPage?.neighbors[direction];
+    if (target) {
+      closeEvaluationPicker();
+      showTab("evaluator", target);
+    }
+  };
+}
 
 function updateCleanupScope() {
   const range = $("evaluation-cleanup-scope").value === "range";
@@ -782,7 +889,20 @@ function updateCleanupScope() {
   $("confirm-evaluation-cleanup").textContent = range ? "确认清理" : "确认清理全部";
 }
 
+const evaluationManagement = $("evaluation-management");
+const evaluationManagementSummary = evaluationManagement.querySelector("summary");
+evaluationManagement.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !evaluationManagement.open) return;
+  evaluationManagement.open = false;
+  evaluationManagementSummary.focus();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (evaluationManagement.open && !evaluationManagement.contains(event.target)) evaluationManagement.open = false;
+  if (!evaluationPickerPanel.hidden && !evaluationPickerWrap.contains(event.target)) closeEvaluationPicker();
+});
 $("open-evaluation-cleanup").onclick = () => {
+  evaluationManagement.open = false;
+  evaluationManagementSummary.focus();
   $("evaluation-cleanup-form").reset();
   $("evaluation-cleanup-error").hidden = true;
   updateCleanupScope();
@@ -809,6 +929,7 @@ $("evaluation-cleanup-form").onsubmit = (event) => {
     try {
       const {deleted, failed} = await request("/api/evaluations/clear", body);
       $("evaluation-cleanup").close();
+      evaluationListSignature = null;
       const status = $("evaluation-cleanup-status");
       status.textContent = `已清理 ${deleted} 条记录。${failed ? `${failed} 条归档未能删除，记录已保留。` : ""}`;
       status.hidden = false;

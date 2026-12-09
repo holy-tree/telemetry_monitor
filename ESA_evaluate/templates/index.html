@@ -85,9 +85,9 @@
   {% macro visualization() %}
   <section id="raw-visualization" class="panel" aria-labelledby="raw-chart-title">
     <div class="section-heading"><h2 id="raw-chart-title">{% if not embedded %}<span>05</span>{% endif %} 原始数据曲线与检测区间</h2><span class="badge {{ 'demo' if source == 'demo' else '' }}">{{ '仿真遥测 · 已归档' if simulation else ('演示合成序列 · 非真实 ESA' if source == 'demo' else '真实 ESA 原始序列') }}</span></div>
-    <div class="chart-toolbar">
+    <div class="chart-toolbar chart-tool-row">
       {% set grouped = channel_groups and channel_groups|length > 1 %}
-      <details class="chart-channel-picker{% if grouped %} grouped-picker{% endif %}">
+      <details class="chart-channel-picker{% if grouped %} grouped-picker{% endif %}" name="raw-chart-tools">
         <summary>{{ '传感器 / 通道' if grouped else '选择通道' }} · <span id="chart-channel-count">1</span> 个</summary>
         <div class="channel-picker-body">
           {% if grouped %}
@@ -116,14 +116,37 @@
           {% endif %}
         </div>
       </details>
-      <label>快捷视野（滚轮连续缩放）<select id="chart-scale"><option value="custom">连续视窗</option><option value="full">{{ '完整评分窗口' if simulation else '全部历史' }}</option>{% if simulation %}<option value="30s">30 秒</option><option value="10s">10 秒</option><option value="5s">5 秒</option><option value="1s">1 秒</option>{% else %}<option value="year">约一年</option><option value="month">约一月</option><option value="week">约一周</option><option value="day">约一天</option><option value="hour">约一小时</option>{% endif %}</select></label>
-      <label>定位时间 · {{ '本地时间' if simulation else 'UTC' }}<input type="datetime-local" step="{{ '0.001' if simulation else '1' }}" id="chart-date"></label>
-      <div class="chart-navigation"><button type="button" id="chart-previous" class="secondary">← 平移</button><button type="button" id="chart-next" class="secondary">平移 →</button><button type="button" id="chart-refresh" class="secondary">重新加载</button></div>
+      <details id="chart-navigation-menu" class="chart-navigation-menu" name="raw-chart-tools">
+        <summary>视窗与预测导航</summary>
+        <div class="chart-navigation-panel">
+          <div class="chart-navigation-section" role="group" aria-labelledby="chart-window-tools-title">
+            <h3 id="chart-window-tools-title">视窗与时间</h3>
+            <div class="chart-navigation-fields">
+              <label>视窗范围<select id="chart-scale"><option value="custom">连续视窗</option><option value="full">{{ '完整评分窗口' if simulation else '全部历史' }}</option>{% if simulation %}<option value="30s">30 秒</option><option value="10s">10 秒</option><option value="5s">5 秒</option><option value="1s">1 秒</option>{% else %}<option value="year">约一年</option><option value="month">约一月</option><option value="week">约一周</option><option value="day">约一天</option><option value="hour">约一小时</option>{% endif %}</select></label>
+              <label>定位时间 · {{ '本地时间' if simulation else 'UTC' }}<input type="datetime-local" step="{{ '0.001' if simulation else '1' }}" id="chart-date"></label>
+            </div>
+            <div class="chart-navigation">
+              <button type="button" id="chart-previous" class="secondary">← 平移</button>
+              <button type="button" id="chart-next" class="secondary">平移 →</button>
+              <button type="button" id="chart-refresh" class="secondary">重新加载</button>
+            </div>
+          </div>
+          <div class="chart-navigation-section" role="group" aria-labelledby="chart-prediction-tools-title">
+            <h3 id="chart-prediction-tools-title">预测区间</h3>
+            <div class="chart-checkpoints">
+              <button type="button" id="chart-pred-previous" class="secondary" aria-keyshortcuts="K" disabled>上一预测 <kbd aria-hidden="true">K</kbd></button>
+              <button type="button" id="chart-pred-next" class="secondary" aria-keyshortcuts="J" disabled>下一预测 <kbd aria-hidden="true">J</kbd></button>
+              <button type="button" id="chart-pred-focus" class="secondary" disabled>聚焦当前预测</button>
+              <button type="button" id="chart-back" class="quiet" disabled>返回上一视图</button>
+            </div>
+            <p id="chart-checkpoint-status" class="muted" role="status">评测后可导航已选通道的预测区间。</p>
+          </div>
+        </div>
+      </details>
     </div>
     {% if embedded %}<details class="embed-chart-options"><summary>显示与平滑设置</summary>{% endif %}
     <div class="chart-toolbar chart-processing"><label>显示处理<select id="chart-display"><option value="auto">自动：远景聚合／近景原始</option><option value="raw">原始折线（保极值抽样）</option><option value="aggregate">时间桶中位数 + 范围带</option><option value="moving">时间窗移动平均</option><option value="kernel">高斯核平滑</option></select></label><label>平滑窗口／带宽（秒）<input id="chart-bandwidth" type="number" min="0.001" step="any" placeholder="空为视窗跨度的 1/50"></label><label>多通道纵轴<select id="chart-layout"><option value="normalized">参考标准化叠加</option><option value="raw">原始值叠加（注意单位）</option><option value="lanes">分通道泳道</option></select></label><label class="checkbox"><input id="chart-extrema" type="checkbox" checked>显示极值包络</label><label class="checkbox"><input id="chart-event-colors" type="checkbox" checked>单通道按事件类别着色</label></div>
     {% if embedded %}</details>{% endif %}
-    <div class="chart-checkpoints"><button type="button" id="chart-pred-previous" class="secondary" disabled>上一预测 K</button><button type="button" id="chart-pred-next" class="secondary" disabled>下一预测 J</button><button type="button" id="chart-pred-focus" class="secondary" disabled>聚焦当前检查点</button><button type="button" id="chart-back" class="quiet" disabled>返回上一视图</button><span id="chart-checkpoint-status" class="muted">评测后可导航已选通道的预测区间。</span></div>
     <div class="chart-legend"><span class="anomaly-key">{{ '真实异常' if embedded else 'Anomaly（红色斜线 · 起止虚线）' }}</span><span class="rare-gap-key">{{ '罕见事件／通信中断' if embedded else 'Rare Event／Communication Gap（黄色斜线 · 起止虚线）' }}</span><span class="detection-key">{{ '算法预测' if embedded else '算法预测（绿色带）' }}</span><span class="range-key">{{ 'P5–P95 波动带' if embedded else 'P5–P95 波动带／可选极值包络' }}</span>{% if not embedded %}<span>事件按类别配色；灰底为本次评分范围之外。</span>{% endif %}</div>
     <div id="chart-channel-legend" class="chart-channel-legend" role="group" aria-label="通道颜色图例"></div><p id="chart-highlight-status" class="muted{% if embedded %} visually-hidden{% endif %}" aria-live="polite">悬停通道图例可浮起加粗对应曲线。</p>
     <div class="chart-event-controls"><div id="chart-event-legend" class="chart-event-legend" role="group" aria-label="事件颜色图例"></div><button type="button" id="chart-default" class="secondary">返回默认视图</button></div>

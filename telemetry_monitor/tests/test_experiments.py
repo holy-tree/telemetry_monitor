@@ -15,6 +15,35 @@ from telemetry_monitor.server import create_app
 
 
 class WorkbenchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_evaluation_neighbors_and_scrolling_use_the_same_order(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = Experiments(root, "http://esa.example", local_detector=False)
+            app = create_app(Settings(auto_mode="off"), root, experiments=store)
+            evaluations = next(route.endpoint for route in app.routes if route.path == "/api/evaluations")
+            store.open()
+            try:
+                sid, epoch = "1" * 32, 1764157800.0
+                store.register(SimpleNamespace(run_id=sid, epoch=epoch, backend="test",
+                                                settings=Settings()), "experiment")
+                with patch("telemetry_monitor.experiments.time.time", return_value=epoch):
+                    ids = [store.submit(DetectionReport(session_id=sid, report_id=f"run-{i}",
+                                                       start_s=epoch + i, end_s=epoch + i + 1,
+                                                       predictions=[]))["id"] for i in range(4)]
+                    first = await evaluations(limit=2)
+                    self.assertEqual([row["id"] for row in first["records"]], ids[2:][::-1])
+                    self.assertTrue(first["has_more"])
+                    store.submit(DetectionReport(session_id=sid, report_id="new", start_s=epoch + 4,
+                                                 end_s=epoch + 5, predictions=[]))
+                older = await evaluations(limit=2, before=ids[2])
+                self.assertEqual([row["id"] for row in older["records"]], ids[:2][::-1])
+                self.assertFalse(older["has_more"])
+                navigation = await evaluations(limit=2, navigation=True, current_id=ids[1])
+                self.assertEqual(navigation["current"]["id"], ids[1])
+                self.assertEqual(navigation["neighbors"], {"previous": ids[2], "next": ids[0]})
+            finally:
+                store.close()
+
     async def test_cleanup_removes_reports_and_archives_only_in_the_requested_range(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

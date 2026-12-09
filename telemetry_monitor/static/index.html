@@ -140,15 +140,35 @@
   </details>
   </div>
   <div id="evaluator-view" hidden>
-    <div class="evaluation-toolbar" role="group" aria-label="选择评估记录">
-      <label for="evaluation-picker">评估记录</label>
-      <select id="evaluation-picker" disabled><option value="">正在加载…</option></select>
-      <div class="record-navigation" id="evaluation-nav" hidden>
-        <button id="evaluation-prev" type="button" title="较新的记录" aria-label="较新的记录" disabled>‹</button>
-        <button id="evaluation-next" type="button" title="更早的记录" aria-label="更早的记录" disabled>›</button>
+    <section class="card evaluation-toolbar" aria-labelledby="evaluation-picker-title">
+      <div class="evaluation-toolbar-heading">
+        <h2 id="evaluation-picker-title">当前评估记录</h2>
+        <details id="evaluation-management" class="evaluation-management" hidden>
+          <summary>记录管理</summary>
+          <div class="evaluation-management-panel">
+            <button id="open-evaluation-cleanup" type="button" disabled>清理记录</button>
+          </div>
+        </details>
       </div>
-      <button id="open-evaluation-cleanup" class="text-button" type="button" disabled>清理记录</button>
-    </div>
+      <div class="evaluation-record-controls">
+        <div id="evaluation-picker-wrap" class="evaluation-picker-wrap">
+          <button id="evaluation-picker" type="button" aria-labelledby="evaluation-picker-title evaluation-picker-value" aria-describedby="evaluation-picker-hint" aria-controls="evaluation-picker-panel" aria-expanded="false" disabled>
+            <span id="evaluation-picker-value">正在加载…</span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <div id="evaluation-picker-panel" class="evaluation-picker-panel" hidden>
+            <div id="evaluation-record-list" class="evaluation-record-list" role="group" aria-label="评估记录列表"></div>
+            <p id="evaluation-list-status" class="evaluation-list-status" role="status"></p>
+            <button id="evaluation-load-more" class="evaluation-load-more" type="button" hidden>加载更早记录</button>
+          </div>
+        </div>
+        <div class="record-navigation" id="evaluation-nav" role="group" aria-label="切换相邻评估记录" hidden>
+          <button id="evaluation-prev" type="button" disabled><span aria-hidden="true">‹</span> 上一条记录</button>
+          <button id="evaluation-next" type="button" disabled>下一条记录 <span aria-hidden="true">›</span></button>
+        </div>
+      </div>
+      <p id="evaluation-picker-hint" class="evaluation-picker-hint" hidden>切换记录后，下方指标与曲线会同步更新。</p>
+    </section>
     <p id="evaluation-cleanup-status" class="plot-hint" role="status" hidden></p>
     <section class="evaluation-empty" id="evaluation-empty">
       <h2 id="evaluation-status" role="status">正在读取评估记录…</h2>
