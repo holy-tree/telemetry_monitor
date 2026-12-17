@@ -13,7 +13,7 @@ from telemetry_udp import TelemetrySender
 
 # 一轮仿真保持相同 session_id；新建运行时重新生成。
 session_id = uuid4().hex
-with TelemetrySender("192.168.5.8", port=18001) as sender:
+with TelemetrySender("192.0.2.8", port=18001) as sender:
     # 在原仿真产生一条样本的位置调用，不要为每条样本创建发送器。
     sender.submit({
         "sensor": "gyroscope",
@@ -93,7 +93,7 @@ stats = sender.stats
 from telemetry_udp import SenderError
 
 try:
-    with TelemetrySender("192.168.5.8") as sender:
+    with TelemetrySender("192.0.2.8") as sender:
         sender.submit(sample, timeout=0.5)
         sender.flush(timeout=2)
 except TimeoutError:
@@ -113,7 +113,7 @@ UDP 没有接收确认或重传。`submit()` 表示入队，`flush()`/`close()` 
 无需启动仿真服务，直接运行独立示例：
 
 ```bash
-python example.py --host 192.168.5.8 --port 18001 --device-id gyro_1 --count 20 --interval 0.1
+python example.py --host 192.0.2.8 --port 18001 --device-id gyro_1 --count 20 --interval 0.1
 ```
 
 示例使用构造的陀螺仪数据。集成时替换 `sender.submit(...)` 中的 `values` 和采样元数据即可。

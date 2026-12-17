@@ -18,12 +18,17 @@ htmlcov/
 
 # Runtime output
 recordings/
-a1/out/
+
 /runs/
-/ESA_evaluate/submission_data/
+
 
 # Editor / OS
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
+
+.env
+.env.*
+*.pem
+*.key

@@ -1,25 +1,15 @@
 [project]
-name = "telemetry-monitor"
+name = "simulation-agent"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = [
-    "fastapi",
-    "flask>=3.1,<4",
-    "numpy>=2.1,<3",
-    "pandas>=2.2,<4",
-    "portion>=2.4,<3",
-    "pydantic>=2",
-    "pyyaml>=6,<7",
-    "scipy",
-    "uvicorn",
-]
+dependencies = ["fastapi", "numpy>=2.1,<3", "pydantic>=2,<3"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]
 
 [tool.pytest.ini_options]
-testpaths = ["telemetry_monitor/tests", "ESA_evaluate/tests"]
-pythonpath = [".", "ESA_evaluate"]
+testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.uv]
 package = false
