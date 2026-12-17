@@ -1,6 +1,6 @@
 # 仿真智能体
 
-本分支交付设备仿真、故障注入、遥测发送和仿真界面。可单独测试模型和数据流。完整网页、实验数据库、检测任务编排和 ESA 评估由公共平台提供。
+本分支交付设备仿真、故障注入、遥测生成和仿真界面。可单独测试模型和数据流。完整网页、实验数据库、实时数据分发、检测任务编排和 ESA 评估由公共平台提供。
 
 ## 获取和测试
 
@@ -21,7 +21,6 @@ uv run --frozen python -m pytest -q
 | frontend | view.html 页面、index.js 交互、chart.js 曲线 |
 | simulation_agent | core.py 采样和故障注入、api.py 控制接口、streams.py 流式输出、config.toml 默认值 |
 | simulation_agent/model | 设备数学模型 |
-| sender_sdk | UDP 发送 |
 | basilisk_runtime | 可选的独立工况进程 |
 | tests | 设备、故障和流式数据测试 |
 
