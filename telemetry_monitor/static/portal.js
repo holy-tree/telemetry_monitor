@@ -1,14 +1,13 @@
 // The existing generator and evaluator stay mounted so their streams and charts survive navigation.
-const builtins = new Map([["generator", "生成器"], ["evaluator", "评估器"]]);
+const builtins = new Map([["simulation", "仿真智能体"], ["evaluator", "评估器"]]);
 const apps = [
-  ["simulation", "仿真智能体", "M5 4v16l14-8z"],
   ["feedback", "反馈智能体", "M4 10a8 8 0 1 1 2 8M4 4v6h6"],
   ["data", "数据接口", "M4 5h16v14H4zM4 10h16M9 10v9"],
 ];
 const labels = new Map([...builtins, ...apps]);
 const byId = id => document.getElementById(id);
 
-export function createPortal({project, scoped, navigate, selectEvaluation, applyPlan}) {
+export function createPortal({project, scoped, navigate, selectEvaluation}) {
   const nav = document.querySelector("#project-sidebar nav");
   const outlet = byId("app-view");
   for (const [key, title, icon] of apps) {
@@ -50,14 +49,14 @@ export function createPortal({project, scoped, navigate, selectEvaluation, apply
       domElement: body, projectId: project || null, evaluationId, read, signal,
       navigate: (...args) => { if (!signal.aborted) navigate(...args); },
       selectEvaluation: id => { if (!signal.aborted) selectEvaluation(id); },
-      applyPlan: name === "simulation" ? plan => { if (!signal.aborted) applyPlan(plan); } : undefined,
     });
     await next.mountPromise;
     parcel = next;
   }
 
   return function display(tab, evaluationId) {
-    const name = labels.has(tab) ? tab : "generator";
+    if (tab === "generator") tab = "simulation"; // Historical bookmarks
+    const name = labels.has(tab) ? tab : "simulation";
     byId("workspace-section").textContent = "实验工作台 / " + labels.get(name);
     for (const key of labels.keys()) {
       const button = byId("tab-" + key);

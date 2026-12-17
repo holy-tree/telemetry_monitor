@@ -535,6 +535,8 @@ def create_app(settings: Settings | None = None, recordings: Path | None = None,
     @app.get("/", include_in_schema=False)
     def index():
         html = (STATIC / "index.html").read_text(encoding="utf-8")
+        simulation = (STATIC / "apps/simulation/view.html").read_text(encoding="utf-8")
+        html = html.replace("  <!-- simulation-view -->", simulation.rstrip())
         if project_id:
             html = html.replace("<body>", f'<body data-project="{project_id}">')
         for name in ("style.css", "chart.js", "dashboard.js"):

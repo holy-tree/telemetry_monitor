@@ -29,6 +29,22 @@ async def request(app, url, method="GET", payload=None):
         b"content-type", b"") else content)
 
 
+def test_simulation_is_the_only_generator_entry(tmp_path):
+    async def run():
+        app = create_workspace_app(Experiments(tmp_path, "http://esa.example", esa_view_url="/esa"))
+        async with app.router.lifespan_context(app):
+            _, project = await request(app, "/api/projects", "POST", {"name": "仿真页面"})
+            status, body = await request(app, f"/projects/{project['id']}/?tab=generator")
+            assert status == 200
+            html = body.decode()
+            assert 'id="tab-simulation"' in html and 'id="tab-generator"' not in html
+            assert html.count('id="agent-form"') == 1
+            assert html.index('id="simulation-view"') < html.index('id="agent-form"') < html.index('id="evaluator-view"')
+            assert 'id="app-view"' in html
+
+    asyncio.run(run())
+
+
 def test_project_trials_are_isolated_durable_and_deletable(tmp_path, monkeypatch):
     monkeypatch.setattr("telemetry_monitor.experiments.score_http", lambda _url, _payload: {"metrics": {"f0_5": 1}})
 
