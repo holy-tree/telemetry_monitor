@@ -1,4 +1,4 @@
-"use strict";
+import {createPortal} from "./portal.js";
 
 const $ = (id) => document.getElementById(id);
 const project = document.body.dataset.project;
@@ -650,18 +650,29 @@ function workspaceLink(tab, id) {
   return `${location.pathname}?${query}`;
 }
 
+const display = createPortal({
+  project, scoped, navigate: showTab,
+  selectEvaluation(id) {
+    evaluationId = id;
+    history.replaceState(null, "", workspaceLink(activeTab, id));
+  },
+  applyPlan({sensors, duration}) {
+    if (!agent.enabled || busy || agent.active) throw Error("当前无法修改仿真方案，请检查生成器状态。");
+    if (!Number.isInteger(duration) || duration < 1 || duration > 3600 ||
+        !sensors.length || !sensors.every(key => Object.hasOwn(devices, key))) throw Error("仿真参数无效");
+    for (const box of $("agent-device-list").querySelectorAll("input")) box.checked = sensors.includes(box.value);
+    $("agent-duration").value = duration;
+    controls();
+    showTab("generator");
+  },
+});
+
 function showTab(tab, id = null, updateUrl = true) {
-  activeTab = tab === "evaluator" ? "evaluator" : "generator";
   if (id || !updateUrl) evaluationId = id;
-  $("workspace-section").textContent = `实验工作台 / ${activeTab === "evaluator" ? "评估器" : "生成器"}`;
-  for (const name of ["generator", "evaluator"]) {
-    $(`${name}-view`).hidden = name !== activeTab;
-    const button = $(`tab-${name}`);
-    if (name === activeTab) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  }
+  const contextId = evaluationId ?? (updateUrl ? evaluationPage?.current?.id : null);
+  activeTab = display(tab, contextId);
   if (updateUrl) {
-    const target = workspaceLink(activeTab, activeTab === "evaluator" ? evaluationId : null);
+    const target = workspaceLink(activeTab, activeTab === "generator" ? null : contextId);
     if (location.pathname + location.search !== target) history.pushState(null, "", target);
   }
   if (activeTab === "evaluator") refreshEvaluations().catch((e) => say(e.message, true));
@@ -676,8 +687,6 @@ function restoreTab() {
   showTab(query.get("tab"), query.get("evaluation_id"), false);
 }
 
-$("tab-generator").onclick = () => showTab("generator");
-$("tab-evaluator").onclick = () => showTab("evaluator");
 $("toggle-sidebar").onclick = () => {
   const collapsed = $("project-shell").classList.toggle("collapsed");
   const label = collapsed ? "展开侧栏" : "收起侧栏";
@@ -752,6 +761,10 @@ async function refreshEvaluations() {
   const current = result.current;
   const changed = current?.id !== evaluationPage?.current?.id;
   evaluationPage = result;
+  if (evaluationId && current?.id !== evaluationId) {
+    evaluationId = current?.id ?? null;
+    history.replaceState(null, "", workspaceLink(activeTab, evaluationId));
+  }
   evaluationsEnabled = result.enabled;
   controls();
   $("evaluation-nav").hidden = !result.neighbors.previous && !result.neighbors.next;
@@ -944,6 +957,7 @@ $("evaluation-cleanup-form").onsubmit = (event) => {
 
 $("device-picker").onchange = () => selectDevice($("device-picker").value);
 
+restoreTab();
 request("/api/devices").then((catalogue) => {
   devices = catalogue;
   const entries = Object.entries(devices);
@@ -959,7 +973,7 @@ request("/api/devices").then((catalogue) => {
   options($("device-picker"), entries.map(([name, device]) => [name, device.label]));
   for (const option of $("device-picker").options) deviceOptions.set(option.value, option);
   selectDevice(deviceOptions.has(selected) ? selected : entries[0][0]);
-  restoreTab();
+  if (activeTab === "evaluator") refreshEvaluations().catch((e) => say(e.message, true));
   refreshDeviceOptions().catch(() => {});
   refreshAgent().catch(() => {});
   setInterval(() => refreshAgent().catch(() => {}), 1000);

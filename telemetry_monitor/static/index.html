@@ -6,7 +6,7 @@
   <title>航天器遥测监测</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/chart.js"></script>
-  <script defer src="/static/dashboard.js"></script>
+  <script type="module" src="/static/dashboard.js"></script>
 </head>
 <body>
 <div class="project-shell" id="project-shell">
@@ -177,6 +177,7 @@
     </section>
     <iframe id="evaluation-detail" class="evaluation-detail" title="本实验 ESA 评分与曲线" referrerpolicy="origin" hidden></iframe>
   </div>
+  <div id="app-view" hidden></div>
 </main>
 </div>
 <dialog id="evaluation-cleanup" class="card evaluation-cleanup" aria-labelledby="evaluation-cleanup-title">

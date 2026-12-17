@@ -233,6 +233,8 @@ a { color: var(--primary); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .project-shell:not(.collapsed) { grid-template-columns: 6rem minmax(0, 1fr); }
   .project-sidebar :is(button, .project-back) { gap: .28rem; padding-inline: .3rem; }
+  .project-sidebar nav button { justify-content: center; }
+  .project-sidebar nav button span { white-space: normal; }
   .performance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .performance-card:nth-child(3) { border-left: 0; }
   .performance-card:nth-child(n+3) { border-top: 1px solid var(--grid); }
