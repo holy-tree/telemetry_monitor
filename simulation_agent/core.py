@@ -226,7 +226,7 @@ class Simulator:
     def backend(self):
         return getattr(self.source, "backend", getattr(self.source_factory, "backend", "内置模型"))
 
-    def start(self, settings: Settings, *, epoch: float | None = None):
+    def start(self, settings: Settings, *, epoch: float | None = None, external_clock=False):
         factory = self.source_factory or SOURCES[settings.sensor]
         options = {} if settings.sensor != "battery" else {
             key.removeprefix("battery_"): value for key, value in settings.model_dump().items()
@@ -244,12 +244,13 @@ class Simulator:
                 close()
             raise
         self.error = None
-        history = RunHistory()
+        history = None if external_clock else RunHistory()
         try:
-            if settings.record_mode == "full":
+            if not external_clock and settings.record_mode == "full":
                 self.recorder.start(source.name, source.channels, source.unit, self.units(settings.sensor))
         except Exception:
-            history.close()
+            if history is not None:
+                history.close()
             if close := getattr(source, "close", None):
                 close()
             raise
@@ -262,9 +263,10 @@ class Simulator:
             self.thresholds = dict.fromkeys(source.channels, settings.detection_threshold_rad_s)
         self.run_id = uuid4().hex
         self.seq = 0
-        self.samples = deque(maxlen=HISTORY_S * settings.sample_rate_hz + 1)
+        self.samples = deque(maxlen=1 if external_clock else HISTORY_S * settings.sample_rate_hz + 1)
         self.status = "paused"
-        self.resume()
+        if not external_clock:
+            self.resume()
 
     def close_history(self):
         if self.history is not None:
@@ -353,7 +355,8 @@ class Simulator:
                   "t_s": t_s, "unit": self.source.unit, "values": values,
                   "context": context, "is_anomaly": any(f["effective"] for f in faults),
                   "faults": faults, "detected_axes": detected}
-        self.history.append(sample)
+        if self.history is not None:
+            self.history.append(sample)
         self.seq += 1
         self.samples.append(sample)
         try:

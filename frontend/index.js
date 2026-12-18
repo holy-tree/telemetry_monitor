@@ -357,7 +357,16 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     $("active-algorithm").textContent = episode && next.active ? `本轮算法：${episode.detector?.algorithm ?? "—"}` :
       `当前算法：${next.detector?.algorithm ?? "—"}`;
     $("agent-devices").title = next.detector?.adapter === "agent" ? "只选择 Agent 已配置的设备" : "";
-    $("agent-connection").hidden = !endpoint;
+    const stream = episode?.websocket_url;
+    $("agent-connection").hidden = !endpoint && !stream;
+    if (stream) $("agent-endpoint").textContent = "WebSocket " + stream;
+    $("agent-scores").hidden = !stream;
+    if (stream) {
+      const latest = Object.values(episode.latest_scores ?? {}).filter(row => row.channel.startsWith(selected + "."));
+      const values = latest.map(row => row.channel.split(".").slice(1).join(".") + " " +
+        (row.ready ? row.value.toPrecision(4) : "暂无有效分数"));
+      $("agent-scores").textContent = ["WebSocket", "评分记录 " + episode.score_count + " 条", ...values].join(" · ");
+    }
     if (endpoint) $("agent-endpoint").textContent = `UDP ${endpoint.host}:${endpoint.port}`;
     $("agent-result").hidden = !episode?.evaluation_url;
     if (episode?.evaluation_url) {

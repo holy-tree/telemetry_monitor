@@ -19,18 +19,30 @@ uv run --frozen python -m pytest -q
 | 目录 | 功能 |
 | --- | --- |
 | frontend | view.html 页面、index.js 交互、chart.js 曲线 |
-| simulation_agent | core.py 采样和故障注入、api.py 控制接口、streams.py 流式输出、config.toml 默认值 |
+| simulation_agent | core.py 采样和故障注入、api.py 服务入口和采样协议 |
 | simulation_agent/model | 设备数学模型 |
 | basilisk_runtime | 可选的独立工况进程 |
 | tests | 设备、故障和流式数据测试 |
 
-## 和平台联调
+## 独立启动与联调
 
-将公共平台与本项目放在同一级目录，两个文件夹分别命名为 telemetry-platform 和 simulation-agent。联调需要公共平台的读取权限。
+在本仓库运行 `uv run --frozen python -m simulation_agent --port 18102`。只需本仓库即可启动和测试。需要真实动力学工况时，先运行 `uv sync --project basilisk_runtime --frozen --python 3.13`，再给启动命令加 `--basilisk`。首次加载可能需要联网准备依赖数据。
 
-```sh
-cd ../telemetry-platform
-uv run --frozen python run_system.py
+平台维护者在平台目录执行 `uv run --frozen python run_system.py --simulation-url http://127.0.0.1:18102`。用户从平台进入实验工作台。仿真服务只对可信内部网络提供，默认仅监听本机，无内置认证。
+
+## 仿真服务协议 v1
+
+- GET /health 返回 status、protocol 和 basilisk。GET /v1/devices 返回设备定义。
+- GET /frontend/view.html、/frontend/index.js、/frontend/chart.js 由平台代理。页面导出 startSimulation，返回 controls 和 scheduleDraw。实验数据统一通过平台传入的 scoped 和 request 获取。
+- WebSocket /v1/session 每个设备一条连接。平台发 start，服务返回 ready，含 session_id、backend、channels、unit。平台逐次请求 next，服务返回 sample。序号从 0 开始连续递增。故障请求 fault 在下一未生成的采样点生效。关闭连接释放模型。无效请求返回 error，手动故障参数不合规返回 rejected。
+
+按顺序发送以下 JSON 帧可测试陀螺仪和一次手动偏移。每次发出一帧后等待对应回复。
+
+```jsonl
+{"type":"start","protocol":1,"session_id":"11111111111111111111111111111111","epoch":1800000000,"settings":{"sensor":"gyroscope","auto_mode":"off","sample_rate_hz":10}}
+{"type":"next","seq":0}
+{"type":"fault","spec":{"kind":"offset","axis":"x","duration_s":2,"amplitude":0.02}}
+{"type":"next","seq":1}
 ```
 
-打开 http://127.0.0.1:8000/ 新建实验。平台为每个实验调用 create_sessions 和 register_routes，使用 /static/apps/simulation/ 加载本目录的 frontend。前端保持 startSimulation 接口，返回 controls 和 scheduleDraw。变更接口时请同步验证公共平台。
+sample 中的 run_id 是设备会话编号。平台负责映射实验轮次、保存样本和真值、过滤检测输入、转发检测器以及评估。新增设备或调整通道时同步更新平台协议，保持通道顺序和单位一致。

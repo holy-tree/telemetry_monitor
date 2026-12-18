@@ -21,7 +21,8 @@ class BasiliskConditions:
         self.reader = Thread(target=self.read_responses, daemon=True)
         self.reader.start()
         try:
-            self.fill(timeout=10)
+            # The first import of the dynamics libraries can take over 10s on macOS.
+            self.fill(timeout=25)
         except Exception:
             self.close()
             raise
