@@ -343,7 +343,6 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     const episode = next.episode;
     $("agent-phase").textContent = agentPhases[episode?.phase] ?? "就绪";
     $("agent-phase").dataset.phase = episode?.phase ?? "idle";
-    const endpoint = episode?.udp_endpoint;
     const sampleText = episode ? `已发送 ${episode.samples}/${episode.target_samples} 帧` : "";
     const caption = episode ? [episode.sensors.map((sensor) => devices[sensor]?.label ?? sensor).join("、"),
       episode.evaluated_seconds == null ? `计划 ${episode.duration} 秒` : `评估 ${Number(episode.evaluated_seconds.toFixed(2))} 秒`, sampleText,
@@ -358,7 +357,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
       `当前算法：${next.detector?.algorithm ?? "—"}`;
     $("agent-devices").title = next.detector?.adapter === "agent" ? "只选择 Agent 已配置的设备" : "";
     const stream = episode?.websocket_url;
-    $("agent-connection").hidden = !endpoint && !stream;
+    $("agent-connection").hidden = !stream;
     if (stream) $("agent-endpoint").textContent = "WebSocket " + stream;
     $("agent-scores").hidden = !stream;
     if (stream) {
@@ -367,7 +366,6 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
         (row.ready ? row.value.toPrecision(4) : "暂无有效分数"));
       $("agent-scores").textContent = ["WebSocket", "评分记录 " + episode.score_count + " 条", ...values].join(" · ");
     }
-    if (endpoint) $("agent-endpoint").textContent = `UDP ${endpoint.host}:${endpoint.port}`;
     $("agent-result").hidden = !episode?.evaluation_url;
     if (episode?.evaluation_url) {
       $("agent-result").href = workspaceLink("evaluator", episode.evaluation_id);
