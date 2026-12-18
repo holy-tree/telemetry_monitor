@@ -33,7 +33,7 @@ uv run --frozen python -m pytest -q
 ## 仿真服务协议 v1
 
 - GET /health 返回 status、protocol 和 basilisk。GET /v1/devices 返回设备定义。
-- GET /frontend/view.html、/frontend/index.js、/frontend/chart.js 由平台代理。页面导出 startSimulation，返回 controls 和 scheduleDraw。实验数据统一通过平台传入的 scoped 和 request 获取。
+- GET /frontend/view.html、/frontend/index.js、/frontend/chart.js 由平台代理。simulation.css 也在本仓库维护。index.js 导出 mount 和 unmount，在 domElement 内创建 Shadow DOM。实验请求使用 apiBase，跨页面跳转调用 navigate。
 - WebSocket /v1/session 每个设备一条连接。平台发 start，服务返回 ready，含 session_id、backend、channels、unit。平台逐次请求 next，服务返回 sample。序号从 0 开始连续递增。故障请求 fault 在下一未生成的采样点生效。关闭连接释放模型。无效请求返回 error，手动故障参数不合规返回 rejected。
 
 按顺序发送以下 JSON 帧可测试陀螺仪和一次手动偏移。每次发出一帧后等待对应回复。
@@ -45,4 +45,11 @@ uv run --frozen python -m pytest -q
 {"type":"next","seq":1}
 ```
 
-sample 中的 run_id 是设备会话编号。平台负责映射实验轮次、保存样本和真值、过滤检测输入、转发检测器以及评估。新增设备或调整通道时同步更新平台协议，保持通道顺序和单位一致。
+sample 中的 run_id 是设备会话编号。平台负责映射实验轮次、保存样本和真值、过滤检测输入、转发检测器以及评估。新增设备或调整通道时在本仓库更新设备目录和模型实现。
+
+## 新增设备
+
+1. 在 simulation_agent/devices.py 的 SOURCES 注册数据源，在 DEVICES 声明显示名称、绘图分组、单位、默认采样率和故障规则。无故障模式时传空字典。数据源实现 name、channels、unit 和 read，返回 Reading。
+2. 需自定义参数时，在 core.Settings 定义类型、默认值和约束，在设备 parameters 中登记字段名及显示名称。字段名建议为设备 ID 加下划线和参数名。构造数据源时去除该前缀并按关键字传参。前端支持数值、字符串、布尔和枚举字段。
+3. GET /v1/devices 发布通道、默认设置和字段定义。POST /v1/settings/validate 接收设置，返回验证后的值。平台不维护这些模型参数。
+4. 运行测试，重启独立仿真服务，待实验空闲后刷新工作台。若使用 Basilisk，模型还需支持对应工况输入。接入实机检测时，另行确认板卡支持该设备和通道。

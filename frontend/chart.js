@@ -1,6 +1,6 @@
 "use strict";
 
-class TelemetryChart {
+export class TelemetryChart {
   constructor(canvas, tooltip) {
     this.canvas = canvas;
     this.tooltip = tooltip;

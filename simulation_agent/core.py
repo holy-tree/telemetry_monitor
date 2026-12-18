@@ -16,7 +16,7 @@ from .devices import DEVICES, SOURCES, device_channels
 from .history import RunHistory
 
 HISTORY_S = 300
-SensorName = Literal["gyroscope", "accelerometer", "magnetometer", "star_tracker", "sun_sensor", "battery"]
+SensorName = str
 
 
 class FaultRequest(BaseModel):
@@ -52,6 +52,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def check_episode(self):
+        if self.sensor not in DEVICES or self.sensor not in SOURCES:
+            raise ValueError("未知仿真设备")
         if self.episode_seconds is not None:
             cap = self.episode_seconds * self.sample_rate_hz
             if any(item.start_seq >= cap for item in self.fault_plan):
@@ -100,6 +102,8 @@ class FaultInjector:
         self.next_auto = self._next(0)
 
     def _next(self, last_seq: int) -> int | None:
+        if not self.rules:
+            return None
         rate = self.cfg.sample_rate_hz
         if self.cfg.auto_mode == "interval":
             return last_seq + round(self.cfg.interval_s * rate)
@@ -228,9 +232,8 @@ class Simulator:
 
     def start(self, settings: Settings, *, epoch: float | None = None, external_clock=False):
         factory = self.source_factory or SOURCES[settings.sensor]
-        options = {} if settings.sensor != "battery" else {
-            key.removeprefix("battery_"): value for key, value in settings.model_dump().items()
-            if key.startswith("battery_")}
+        options = {key.removeprefix(settings.sensor + "_"): getattr(settings, key)
+                   for key in DEVICES[settings.sensor].get("parameters", {})}
         source = factory(settings.sample_rate_hz, settings.seed, **options)
         try:
             injector = self.injector_factory(settings, source.channels)

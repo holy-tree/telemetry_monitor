@@ -46,7 +46,11 @@ DEVICES = {
                    "groups": [{"label": "探测器电压", "channels": channels(_sun, [f"第 {i + 1} 路" for i in range(8)], "V", [.06] * 8)}],
                    "faults": {"stuck_zero": fault("单路卡零", _sun),
                               "response_loss": fault("响应减弱", _sun, .6, "损失比例")}},
-    "battery": {"label": "锂电池", "title": "电池工况", "default_rate_hz": 2,
+    "battery": {"parameters": {
+                    "battery_initial_soc_pct": "初始 SOC（%）", "battery_capacity_ah": "电池容量（Ah）",
+                    "battery_load_w": "用电负载（W）", "battery_solar_w": "光照段发电功率（W）",
+                    "battery_speed": "电池模型时间倍率"},
+                "label": "锂电池", "title": "电池工况", "default_rate_hz": 2,
                 "groups": [{"label": label, "channels": channels([key], [label], unit, [threshold])}
                            for key, label, unit, threshold in (("soc", "荷电状态 SOC", "%", 1),
                                                                ("current", "电流", "A", .4),

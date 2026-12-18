@@ -1,4 +1,4 @@
-  <div id="simulation-view">
+  <div><p id="notice" class="notice" role="status"></p>
   <section id="agent-panel" class="card agent-card" aria-labelledby="agent-title" hidden>
     <div class="run-heading">
       <div><h2 id="agent-title">仿真任务</h2><p id="active-algorithm"></p></div>
@@ -73,15 +73,8 @@
           <label id="gap-row">最大间隔（秒）<input id="gap" type="number" min="1" max="86400" step="any" value="45" required></label>
           <label>录制模式<select id="mode"><option value="selective" selected>选择性录制</option><option value="full">全程录制</option></select></label>
         </div>
-        <fieldset id="battery-settings" hidden>
-          <legend>电池模型参数</legend>
-          <div class="fields">
-            <label>初始 SOC（%）<input id="battery_initial_soc_pct" type="number" min="5" max="100" step="any" value="70" required></label>
-            <label>电池容量（Ah）<input id="battery_capacity_ah" type="number" min="0.001" max="10000" step="any" value="40" required></label>
-            <label>用电负载（W）<input id="battery_load_w" type="number" min="0" max="10000" step="any" value="250" required></label>
-            <label>光照段发电功率（W）<input id="battery_solar_w" type="number" min="0" max="10000" step="any" value="450" required></label>
-            <label>电池模型时间倍率<input id="battery_speed" type="number" min="1" max="600" step="any" value="60" required></label>
-          </div>
+        <fieldset id="model-settings" hidden>
+          <legend>模型参数</legend><div class="fields" id="model-fields"></div>
         </fieldset>
         <p>运行设置在开始新运行时生效。显示窗口可随时调整。</p>
       </form>

@@ -1,5 +1,6 @@
 """Independent sample generator. One private WebSocket per device session."""
 import argparse
+import tomllib
 import asyncio
 from dataclasses import asdict
 from functools import partial
@@ -28,6 +29,28 @@ class StreamOnly:
         pass
 
 
+def public_settings(settings):
+    # Do not send parameters owned by other sensor models.
+    fields = {key for device in DEVICES.values() for key in device.get("parameters", {})}
+    return settings.model_dump(exclude=fields.difference(DEVICES[settings.sensor].get("parameters", {})))
+
+
+def device_catalog():
+    """Advertise the wire channels and model-owned form fields with each device."""
+    defaults = tomllib.loads((ROOT / "simulation_agent/config.toml").read_text())
+    schema = Settings.model_json_schema()["properties"]
+    result = {}
+    for name, device in DEVICES.items():
+        source = SOURCES[name]
+        settings = Settings.model_validate({**defaults, "sensor": name,
+                                            "sample_rate_hz": device["default_rate_hz"]})
+        fields = {key: {**schema[key], "title": label}
+                  for key, label in device.get("parameters", {}).items()}
+        result[name] = dict(device, channels=list(source.channels), unit=source.unit,
+                            defaults=public_settings(settings), parameters=fields)
+    return result
+
+
 def create_app(basilisk_python=None):
     app = FastAPI(title="仿真智能体", version="1")
     app.mount("/frontend", StaticFiles(directory=ROOT / "frontend"), name="frontend")
@@ -38,7 +61,11 @@ def create_app(basilisk_python=None):
 
     @app.get("/v1/devices")
     async def catalog():
-        return DEVICES
+        return device_catalog()
+
+    @app.post("/v1/settings/validate")
+    async def validate(settings: Settings):
+        return public_settings(settings)
 
     @app.websocket("/v1/session")
     async def session(ws: WebSocket):

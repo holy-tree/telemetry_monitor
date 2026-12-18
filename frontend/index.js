@@ -1,8 +1,59 @@
-// Keep a single instance for the project lifetime, including when another tab is open.
-export function startSimulation({devices, scoped, request, say, act, isBusy, workspaceLink, showTab, onEvaluation}) {
-  const $ = id => document.getElementById(id);
+import {TelemetryChart} from "./chart.js";
+
+const instances = new WeakMap();
+
+export async function mount({domElement, apiBase, navigate}) {
+  const asset = name => new URL(name, import.meta.url);
+  const [html, css] = await Promise.all(["view.html", "simulation.css"].map(async name => {
+    const response = await fetch(asset(name), {cache:"no-store"});
+    if (!response.ok) throw Error("无法加载仿真资源 " + name);
+    return response.text();
+  }));
+  unmount({domElement});
+  const root = domElement.shadowRoot || domElement.attachShadow({mode:"open"});
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const style = document.createElement("style");
+  style.textContent = css;
+  root.replaceChildren(style, template.content.cloneNode(true));
+  domElement.replaceChildren();
+  const controller = new AbortController();
+  instances.set(domElement, controller);
+  startSimulation(root, apiBase, navigate, controller.signal);
+}
+
+export function unmount({domElement}) {
+  instances.get(domElement)?.abort();
+  instances.delete(domElement);
+  domElement.shadowRoot?.replaceChildren();
+}
+
+function startSimulation(root, apiBase, showTab, signal) {
+  const $ = id => root.getElementById(id);
+  const devices = Object.create(null);
+  const scoped = path => apiBase + path.slice("/api/".length);
+  let busy = false;
+  const isBusy = () => busy;
+  function say(text, error=false) {
+    $("notice").textContent = text;
+    $("notice").classList.toggle("error", error);
+  }
+  async function request(path, body) {
+    const response = await fetch(scoped(path), {signal, cache:"no-store",
+      ...(body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify(body)})});
+    const data = await response.json();
+    if (!response.ok) throw Error(typeof data.detail === "string" ? data.detail : "请求失败 " + response.status);
+    return data;
+  }
+  async function act(operation) {
+    if (busy) return;
+    busy = true; controls(); say("");
+    try { await operation(); } catch(e) { if (!signal.aborted) say(e.message,true); }
+    finally { busy = false; if (!signal.aborted) controls(); }
+  }
   const chart = new TelemetryChart($("chart"), $("point-tooltip"));
-  let plots = [chart], selected = "gyroscope", stream = null;
+  let plots = [chart], selected = null, stream = null;
   let reconnectTimer = null;
   const deviceOptions = new Map(), workspaces = new Map(), hiddenChannels = new Map();
   const deviceStatuses = new Map();
@@ -10,7 +61,39 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
   const agentPhases = {preparing: "准备检测器", sending: "采样运行中", finishing: "检测收尾",
     scoring: "ESA 评分中", completed: "评估完成", failed: "运行失败", interrupted: "运行中断"};
   const settingIds = ["rate", "window", "auto", "interval", "gap", "mode"];
-  const batteryKeys = ["battery_initial_soc_pct", "battery_capacity_ah", "battery_load_w", "battery_solar_w", "battery_speed"];
+  let fields = new Map();
+  function modelFields(device) {
+    fields = new Map();
+    const panel = $("model-fields");
+    panel.replaceChildren();
+    for (const [key, spec] of Object.entries(device.parameters ?? {})) {
+      const label = document.createElement("label");
+      label.textContent = spec.title || key;
+      const input = document.createElement(spec.enum ? "select" : "input");
+      if (spec.enum) options(input, spec.enum.map(v => [v,String(v)]));
+      else if (spec.type === "boolean") input.type = "checkbox";
+      else if (["number","integer"].includes(spec.type)) {
+        input.type = "number"; input.step = spec.type === "integer" ? "1" : "any";
+        if (spec.minimum != null) input.min = spec.minimum;
+        if (spec.maximum != null) input.max = spec.maximum;
+        input.required = true;
+      }
+      input.name = key;
+      label.append(input); panel.append(label);
+      fields.set(key, input);
+    }
+    $("model-settings").hidden = !fields.size;
+  }
+  function fillFields(values) {
+    for (const [key,input] of fields) {
+      if (input.type === "checkbox") input.checked = Boolean(values[key]);
+      else input.value = values[key] ?? "";
+    }
+  }
+  function readFields() {
+    return Object.fromEntries([...fields].map(([key,input]) => [key,
+      input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
+  }
   const statusText = {idle: "等待启动", running: "运行中", paused: "已暂停", stopped: "已停止"};
   const SLIDER_MAX = 1000;
   const MIN_SPAN = 1, MAX_SPAN = 300;
@@ -48,8 +131,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     $("gap-row").hidden = $("gap").disabled = mode !== "max_gap";
     $("duration-row").hidden = $("duration").disabled = !rule?.duration;
     $("amplitude-row").hidden = $("amplitude").disabled = rule?.strength == null;
-    $("battery-settings").hidden = selected !== "battery";
-    for (const key of batteryKeys) $(key).disabled = $("battery-settings").hidden;
+
   }
 
   function options(select, entries) {
@@ -63,6 +145,8 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
 
   function setFaultFields() {
     const device = state.device, rule = device.faults[$("kind").value];
+    if (!rule) { $("inject").hidden = true; return; }
+    $("inject").hidden = false;
     const previous = $("axis").value;
     options($("axis"), rule.targets.map((key) => [key, channelLabel(device, key)]));
     if (rule.targets.includes(previous)) $("axis").value = previous;
@@ -192,9 +276,10 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
       $("rate").value = s.sample_rate_hz; $("window").value = s.window_s;
       $("auto").value = s.auto_mode; $("interval").value = s.interval_s;
       $("gap").value = s.max_gap_s; $("mode").value = s.record_mode;
-      for (const key of batteryKeys) $(key).value = s[key];
+      fillFields(s);
       const saved = workspaces.get(selected);
       if (saved?.runId === runId) {
+        fillFields(saved.fields);
         for (const [id, value] of Object.entries(saved.inputs)) $(id).value = value;
         ({live, viewEnd, zoomSpan} = saved);
       }
@@ -285,7 +370,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
   function scheduleDraw() {
     if (pendingDraw) return;
     pendingDraw = true;
-    requestAnimationFrame(() => { pendingDraw = false; draw(); });
+    requestAnimationFrame(() => { pendingDraw = false; if (!signal.aborted) draw(); });
   }
 
   function draw() {
@@ -368,7 +453,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     }
     $("agent-result").hidden = !episode?.evaluation_url;
     if (episode?.evaluation_url) {
-      $("agent-result").href = workspaceLink("evaluator", episode.evaluation_id);
+      $("agent-result").href = "?tab=evaluator&evaluation_id=" + encodeURIComponent(episode.evaluation_id);
       $("agent-result").onclick = (event) => { event.preventDefault(); showTab("evaluator", episode.evaluation_id); };
     }
     else $("agent-result").removeAttribute("href");
@@ -384,7 +469,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     if (episode) $("agent-alert").textContent = `检测告警：${episode.prediction_count ?? episode.alert_count ?? 0} 条` +
       (episode.latest_alert ? ` · 最近 ${episode.latest_alert.channel}（${episode.latest_alert.kind === "closed" ? "已关闭" : "打开"}）` : "");
     if (episode?.phase === "completed" && (prior?.phase !== "completed" || prior.evaluation_id !== episode.evaluation_id)) {
-      onEvaluation();
+
     }
     controls(); scheduleDraw();
   }
@@ -399,7 +484,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
       sample_rate_hz: $("rate").valueAsNumber, window_s: $("window").valueAsNumber,
       auto_mode: $("auto").value, interval_s: $("interval").valueAsNumber || settings.interval_s,
       max_gap_s: $("gap").valueAsNumber || settings.max_gap_s, record_mode: $("mode").value,
-      ...Object.fromEntries(batteryKeys.map((key) => [key, $(key).disabled ? settings[key] : $(key).valueAsNumber]))};
+      ...readFields()};
   }
 
   async function refreshAgent() {
@@ -588,10 +673,11 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
   function selectDevice(sensor) {
     if (isBusy() || (stream && sensor === selected)) return;
     if (state) workspaces.set(selected, {runId, live, viewEnd, zoomSpan,
-      inputs: Object.fromEntries([...settingIds, ...batteryKeys].map((id) => [id, $(id).value])),
+      fields: readFields(), inputs: Object.fromEntries(settingIds.map((id) => [id, $(id).value])),
       yBounds: plots.map((plot) => yViews.get(plot)),
     });
     selected = sensor;
+    modelFields(devices[sensor]);
     $("device-picker").value = sensor;
     $("device-control-label").textContent = devices[sensor].label;
     state = null; runId = null; samples = []; live = true; viewEnd = 0; zoomSpan = null;
@@ -614,7 +700,7 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
   }
 
   async function refreshDeviceOptions() {
-    if (isBusy()) return;
+    if (signal.aborted || isBusy()) return;
     const states = await request("/api/sessions");
     if (isBusy()) return;
     for (const [name, next] of Object.entries(states)) if (name !== selected || !state) updateDeviceOption(name, next);
@@ -623,14 +709,22 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
 
   $("device-picker").onchange = () => selectDevice($("device-picker").value);
 
+  const timers = [];
+  signal.addEventListener("abort", () => {
+    stream?.close(); stream = null;
+    timers.forEach(clearInterval);
+    clearTimeout(reconnectTimer); clearTimeout(playbackTimer);
+    playbackRequest?.abort(); resizeObserver.disconnect();
+  }, {once:true});
   request("/api/devices").then((catalogue) => {
+    if (signal.aborted) return;
     Object.assign(devices, catalogue);
     const entries = Object.entries(devices);
     if (!entries.length) throw new Error("没有可用的设备。");
     for (const [sensor, device] of entries) {
       const label = document.createElement("label"), input = document.createElement("input");
       const text = document.createElement("span");
-      input.type = "checkbox"; input.value = sensor; input.checked = sensor === "gyroscope";
+      input.type = "checkbox"; input.value = sensor; input.checked = sensor === entries[0][0];
       text.textContent = device.label;
       label.append(input, text);
       $("agent-device-list").append(label);
@@ -640,12 +734,13 @@ export function startSimulation({devices, scoped, request, say, act, isBusy, wor
     selectDevice(deviceOptions.has(selected) ? selected : entries[0][0]);
     refreshDeviceOptions().catch(() => {});
     refreshAgent().catch(() => {});
-    setInterval(() => refreshAgent().catch(() => {}), 1000);
-    setInterval(() => refreshDeviceOptions().catch(() => {}), 1500);
+    timers.push(setInterval(() => refreshAgent().catch(() => {}), 1000));
+    timers.push(setInterval(() => refreshDeviceOptions().catch(() => {}), 1500));
   }).catch((e) => {
+    if (signal.aborted) return;
     $("device-picker").options[0].textContent = "设备加载失败";
     say(e.message, true);
   });
 
-  return {controls, scheduleDraw};
+
 }
